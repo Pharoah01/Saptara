@@ -1,0 +1,96 @@
+groups:
+  - name: saptara.services
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service {{ $labels.job }} is down"
+          description: "{{ $labels.job }} has been unreachable for more than 1 minute."
+
+      - alert: HighActiveScans
+        expr: sum(saptara_active_scans) > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High number of concurrent scans"
+          description: "{{ $value }} scans are running simultaneously."
+
+      - alert: HighVulnerabilityRate
+        expr: rate(saptara_vulnerabilities_found_total[5m]) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High vulnerability detection rate"
+          description: "Detecting {{ $value | humanize }} vulnerabilities/sec."
+
+      - alert: SlowScanDuration
+        expr: rate(saptara_scan_duration_seconds_sum[5m]) / rate(saptara_scan_duration_seconds_count[5m]) > 120
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scans taking too long on {{ $labels.service }}"
+          description: "Average scan duration is {{ $value | humanizeDuration }}."
+
+  - name: saptara.redis
+    rules:
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down"
+          description: "Redis exporter reports Redis is unreachable."
+
+      - alert: RedisHighMemory
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis memory usage above 85%"
+          description: "Redis is using {{ $value | humanizePercentage }} of max memory."
+
+      - alert: RedisHighConnections
+        expr: redis_connected_clients > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis has too many connections"
+          description: "{{ $value }} clients connected to Redis."
+
+  - name: saptara.postgres
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "Postgres exporter reports the database is unreachable."
+
+      - alert: PostgresHighConnections
+        expr: sum(pg_stat_activity_count) > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connection count high"
+          description: "{{ $value }} active connections to PostgreSQL."
+
+      - alert: PostgresDeadlocks
+        expr: rate(pg_stat_database_deadlocks[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL deadlocks detected"
+          description: "{{ $value | humanize }} deadlocks/sec on database {{ $labels.datname }}."
