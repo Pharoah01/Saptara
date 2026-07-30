@@ -30,10 +30,6 @@ class ScannerEngine:
     def __init__(self):
         self.payload_db = PayloadDatabase()
 
-    # ------------
-    # Entry point
-
-
     async def execute_scan(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         logger.info(f"Starting scan {scan_id} for {config.target_url}")
 
@@ -80,11 +76,7 @@ class ScannerEngine:
         logger.warning(f"Unknown category: {category}")
         return []
 
-    # ------------------------------------------------------------------
-    # SQL Injection
-    # Injects into query params, form fields, and JSON body.
-    # Detects: error-based, time-based blind, union-based, boolean-based.
-    # ------------------------------------------------------------------
+    #--- SQL Injection ---
 
     async def _test_sql_injection(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         payloads = self.payload_db.get_sql_injection_payloads()
@@ -201,11 +193,7 @@ class ScannerEngine:
 
         return TestStatus.PASSED, None, "No SQL injection indicator detected"
 
-    # ------------------------------------------------------------------
-    # Path Traversal
-    # Injects traversal sequences into file/path parameters.
-    # Confirms by detecting actual file content in response.
-    # ------------------------------------------------------------------
+    #--- Path Traversal ---
 
     async def _test_path_traversal(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         payloads = self.payload_db.get_path_traversal_payloads()
@@ -299,11 +287,7 @@ class ScannerEngine:
 
         return TestStatus.PASSED, None, "No path traversal vulnerability detected"
 
-    # ------------------------------------------------------------------
-    # XSS
-    # Tests reflected XSS via GET query params and POST body fields.
-    # Only flags when payload is actually reflected unencoded.
-    # ------------------------------------------------------------------
+    #--- XSS ---
 
     async def _test_xss(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         payloads = self.payload_db.get_xss_payloads()
@@ -388,11 +372,7 @@ class ScannerEngine:
 
         return TestStatus.PASSED, None, "No XSS reflection detected"
 
-    # ------------------------------------------------------------------
-    # Authentication Bypass
-    # Tests JWT algorithm confusion, header injection, default creds,
-    # SQL injection in login, and session fixation.
-    # ------------------------------------------------------------------
+    #--- Authentication Bypass ---
 
     async def _test_auth_bypass(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -460,8 +440,6 @@ class ScannerEngine:
                         level = None
                         details = f"Correctly rejected ({code}): {description}"
                     elif code == 200:
-                        # 200 on a protected endpoint is a bypass
-                        # Confirm it's not a public endpoint by checking for auth-related content
                         auth_content = any(k in body for k in [
                             "user_id", "username", "email", "profile", "token",
                             "role", "permissions", "admin",
@@ -510,11 +488,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # Rate Limiting
-    # Sends rapid bursts to auth and API endpoints.
-    # Measures when/if 429 responses appear.
-    # ------------------------------------------------------------------
+    #--- Rate Limiting ---
 
     async def _test_rate_limiting(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -549,7 +523,6 @@ class ScannerEngine:
                             )
                         )
 
-                    # Fire all requests concurrently
                     responses = await asyncio.gather(*tasks, return_exceptions=True)
 
                     for idx, resp in enumerate(responses):
@@ -600,11 +573,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # Bot Detection
-    # Sends requests with known scanner/tool user-agents across multiple
-    # endpoints. Checks for blocking vs. transparent pass-through.
-    # ------------------------------------------------------------------
+    #--- Bot Detection ---
 
     async def _test_bot_detection(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -671,11 +640,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # API Enumeration
-    # Probes a comprehensive list of sensitive endpoints.
-    # Checks HTTP verbs, response content, and directory listing.
-    # ------------------------------------------------------------------
+    #--- API Enumeration ---
 
     async def _test_api_enumeration(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -685,7 +650,6 @@ class ScannerEngine:
 
         async with SecurityHTTPClient(config) as client:
             for endpoint in sensitive_targets:
-                # Primary GET probe
                 test_id = f"{scan_id}-enum-{uuid.uuid4().hex[:16]}"
                 resp = None
                 elapsed = 0.0
@@ -711,7 +675,6 @@ class ScannerEngine:
                             level = VulnerabilityLevel.HIGH
                             details = f"Sensitive data exposed at {endpoint}: patterns found: {found}"
                         else:
-                            # Endpoint accessible but no obvious sensitive data
                             status = TestStatus.VULNERABLE
                             level = VulnerabilityLevel.LOW
                             details = f"Endpoint {endpoint} accessible (200) — review content manually"
@@ -777,12 +740,7 @@ class ScannerEngine:
             ))
 
         return results
-    # ------------------------------------------------------------------
-    # File Upload Security
-    # Uses real multipart/form-data uploads via aiohttp FormData.
-    # Tests: webshells, double extensions, MIME spoofing, null bytes,
-    # archive bombs, SVG XSS, oversized files.
-    # ------------------------------------------------------------------
+    #--- File Upload Security ---
 
     async def _test_file_upload(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -909,11 +867,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # Information Disclosure
-    # Probes for exposed files, stack traces, server banners,
-    # directory listings, and debug endpoints.
-    # ------------------------------------------------------------------
+    #--- Information Disclosure ---
 
     async def _test_info_disclosure(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1059,11 +1013,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # CSRF Protection
-    # Sends state-changing requests with cross-origin headers and
-    # invalid/missing CSRF tokens. Confirms protection is enforced.
-    # ------------------------------------------------------------------
+    #--- CSRF Protection ---
 
     async def _test_csrf_protection(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1081,7 +1031,6 @@ class ScannerEngine:
              {"username": "backdoor", "role": "admin", "password": "hacked"}),
         ]
 
-        # Test matrix: (token_scenario, headers_to_send)
         token_scenarios = [
             ("No CSRF Token", {
                 "Origin": "https://evil.com",
@@ -1175,10 +1124,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # Security Headers
-    # Checks all OWASP-recommended headers with value validation.
-    # ------------------------------------------------------------------
+    #--- Security Headers ---
 
     async def _test_security_headers(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1187,7 +1133,6 @@ class ScannerEngine:
             try:
                 resp = await client.make_async_request("GET", "/")
                 headers = getattr(resp, "headers", {})
-                # Normalise to lowercase keys
                 h = {k.lower(): v for k, v in headers.items()}
             except Exception as e:
                 results.append(TestResult(
@@ -1310,11 +1255,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # SSL/TLS Security
-    # Real socket-level protocol negotiation + certificate inspection.
-    # Tests: weak protocols, weak ciphers, cert validity, HSTS, mixed content.
-    # ------------------------------------------------------------------
+    #--- SSL/TLS Security ---
 
     async def _test_ssl_tls(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1487,7 +1428,6 @@ class ScannerEngine:
                 level = VulnerabilityLevel.MEDIUM
                 details = "HSTS max-age=0 effectively disables HSTS"
             else:
-                # Parse max-age value
                 import re
                 m = re.search(r"max-age=(\d+)", hsts)
                 max_age = int(m.group(1)) if m else 0
@@ -1555,10 +1495,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # A03 — OS Command Injection
-    # Injects shell metacharacters into parameters that may reach exec()
-    # ------------------------------------------------------------------
+    #--- Command Injection ---
 
     async def _test_command_injection(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1659,9 +1596,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # A03 — XXE Injection (XML External Entity)
-    # ------------------------------------------------------------------
+    #--- XXE Injection ---
 
     async def _test_xxe_injection(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1768,9 +1703,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # A05 — CORS Misconfiguration
-    # ------------------------------------------------------------------
+    #--- CORS Misconfiguration ---
 
     async def _test_cors(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1858,9 +1791,7 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # A10 — SSRF (Server-Side Request Forgery)
-    # ------------------------------------------------------------------
+    #--- SSRF ---
 
     async def _test_ssrf(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
@@ -1894,7 +1825,6 @@ class ScannerEngine:
             ("file:///etc/passwd",                                 "SSRF file:// protocol"),
         ]
 
-        # Endpoints that commonly accept URLs as parameters
         ssrf_targets = [
             ("/api/fetch/",    "url",      "GET",  "query"),
             ("/api/proxy/",    "url",      "GET",  "query"),
@@ -1982,14 +1912,11 @@ class ScannerEngine:
 
         return results
 
-    # ------------------------------------------------------------------
-    # A01 — IDOR (Insecure Direct Object Reference)
-    # ------------------------------------------------------------------
+    #--- IDOR ---
 
     async def _test_idor(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
 
-        # Object ID patterns to probe — sequential, UUID, and common values
         id_values = [
             "1", "2", "3", "0", "-1", "99999",
             "00000000-0000-0000-0000-000000000001",
@@ -2079,9 +2006,7 @@ class ScannerEngine:
 
 
 
-    # ------------------------------------------------------------------
-    # SSL helper functions (blocking — run in executor)
-    # ------------------------------------------------------------------
+    #--- SSL helper functions (blocking — run in executor) ---
 
 
 
@@ -2123,9 +2048,7 @@ def _get_cert_info(host: str, port: int, ctx: ssl.SSLContext) -> dict:
     }
 
 
-# ------------------------------------------------------------------
-# Recommendation helpers
-# ------------------------------------------------------------------
+#--- Recommendation helpers ---
 
 def _sqli_recommendation(level) -> Optional[str]:
     if level is None:

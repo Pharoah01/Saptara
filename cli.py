@@ -82,9 +82,7 @@ ALL_CATEGORIES = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+#--- Helpers ---
 
 def _print_banner():
     console.print(f"[bold cyan]{BANNER}[/bold cyan]")
@@ -114,9 +112,7 @@ def _save_results(data: dict) -> str:
     return path
 
 
-# ---------------------------------------------------------------------------
-# CLI group
-# ---------------------------------------------------------------------------
+#--- CLI group ---
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 @click.option("--orchestrator-url", default=DEFAULT_ORCHESTRATOR_URL,
@@ -149,9 +145,7 @@ def cli(ctx, orchestrator_url, api_key, verbose):
     ctx.obj["verbose"] = verbose
 
 
-# ---------------------------------------------------------------------------
-# health
-# ---------------------------------------------------------------------------
+#--- health ---
 
 @cli.command()
 @click.pass_context
@@ -188,7 +182,6 @@ def health(ctx):
             "simulator": ("Simulator", "http://localhost:8003"),
         }
 
-        # Orchestrator row
         rt = f"{response.elapsed.total_seconds():.3f}s"
         table.add_row("Orchestrator", "[green]HEALTHY[/green]", rt, url)
 
@@ -210,9 +203,7 @@ def health(ctx):
         console.print(f"  [red][!] Error: {e}[/red]")
 
 
-# ---------------------------------------------------------------------------
-# scan
-# ---------------------------------------------------------------------------
+#--- scan ---
 
 @cli.command()
 @click.option("--target",    "-t", required=True, metavar="URL",
@@ -304,9 +295,7 @@ def scan(ctx, target, intensity, categories, wait):
         console.print(f"  [red][!] Error: {e}[/red]")
 
 
-# ---------------------------------------------------------------------------
-# status
-# ---------------------------------------------------------------------------
+#--- status ---
 
 @cli.command()
 @click.argument("orchestration_id")
@@ -337,8 +326,7 @@ def status(ctx, orchestration_id, watch):
         prog = d.get("progress", 0.0)
         stage = d.get("current_stage", "—")
 
-        # Progress bar visual
-        filled = int(prog / 5)   # 20 chars = 100%
+        filled = int(prog / 5)
         bar = "[green]" + "█" * filled + "[/green]" + "[dim]" + "░" * (20 - filled) + "[/dim]"
 
         console.print(Rule(f"[bold]Scan Status[/bold]  [dim]{_now_ist()}[/dim]"))
@@ -389,9 +377,7 @@ def status(ctx, orchestration_id, watch):
         console.print(f"  [red][!] Error: {e}[/red]")
 
 
-# ---------------------------------------------------------------------------
-# results
-# ---------------------------------------------------------------------------
+#--- results ---
 
 @cli.command()
 @click.argument("orchestration_id")
@@ -432,7 +418,6 @@ def results(ctx, orchestration_id, format, save):
 
         path = save or _save_results(data)
         if not save:
-            # already saved inside _save_results
             pass
         else:
             with open(save, "w") as f:
@@ -444,9 +429,7 @@ def results(ctx, orchestration_id, format, save):
         console.print(f"  [red][!] Error: {e}[/red]")
 
 
-# ---------------------------------------------------------------------------
-# cancel
-# ---------------------------------------------------------------------------
+#--- cancel ---
 
 @cli.command()
 @click.argument("orchestration_id")
@@ -467,9 +450,7 @@ def cancel(ctx, orchestration_id):
         console.print(f"  [red][!] Error: {e}[/red]")
 
 
-# ---------------------------------------------------------------------------
-# list-scans
-# ---------------------------------------------------------------------------
+#--- list-scans ---
 
 @cli.command(name="list-scans")
 @click.pass_context
@@ -523,9 +504,7 @@ def list_scans(ctx):
         console.print(f"  [red][!] Error: {e}[/red]")
 
 
-# ---------------------------------------------------------------------------
-# _wait_for_completion
-# ---------------------------------------------------------------------------
+#--- _wait_for_completion ---
 
 def _wait_for_completion(url: str, oid: str, headers: dict):
     console.print(Rule("[bold]Pipeline Execution[/bold]"))
@@ -554,7 +533,6 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
                     prog = d.get("progress", 0)
                     stage = d.get("current_stage", "")
 
-                    # Stage label
                     stage_label = {
                         "scanner":   "[cyan]Stage 1/3  Scanner[/cyan]",
                         "simulator": "[yellow]Stage 2/3  Simulator[/yellow]",
@@ -565,7 +543,6 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
                     progress.update(task, completed=prog,
                                     description=stage_label or "Running...")
 
-                    # Print stage completion lines
                     svc_results = d.get("service_results", {})
                     for svc in stage_order:
                         if svc in svc_results and not stage_done[svc]:
@@ -587,7 +564,6 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
                 break
             time.sleep(2)
 
-    # Final summary
     try:
         resp = httpx.get(f"{url}/orchestration/{oid}/results",
                          headers=headers, timeout=10.0)
@@ -603,9 +579,7 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
         console.print(f"  [red][!] Could not fetch results: {e}[/red]")
 
 
-# ---------------------------------------------------------------------------
-# _display_results_table
-# ---------------------------------------------------------------------------
+#--- _display_results_table ---
 
 def _display_results_table(data: Dict[str, Any]):
     """
@@ -635,7 +609,7 @@ def _display_results_table(data: Dict[str, Any]):
             console.print(f"  [dim]No results  (status: {st})[/dim]")
             continue
 
-        # ── Category summary ──────────────────────────────────────────────
+        #--- Category summary ---
         from collections import defaultdict
         cat_stats: Dict[str, Dict] = defaultdict(lambda: {"total": 0, "vuln": 0, "fail": 0, "pass": 0})
         for r in results:
@@ -664,7 +638,7 @@ def _display_results_table(data: Dict[str, Any]):
 
         console.print(cat_table)
 
-        # ── Only print rows that need attention ───────────────────────────
+        #--- Issues requiring attention ---
         attention = [r for r in results if r.get("status") in ("vulnerable", "failed", "error")]
         if attention:
             console.print(f"  [bold]Issues requiring attention ({len(attention)}):[/bold]")
@@ -701,7 +675,7 @@ def _display_results_table(data: Dict[str, Any]):
             f"[yellow]{fail_c} failed[/yellow]"
         )
 
-    # ── Final summary ─────────────────────────────────────────────────────
+    #--- Final summary ---
     console.print()
     console.print(Rule("[bold]Summary[/bold]"))
     console.print(f"  Total tests      : {total_tests}")
@@ -710,10 +684,6 @@ def _display_results_table(data: Dict[str, Any]):
     console.print(f"  Completed at     : {_now_ist()}")
     console.print(f"  [dim](Full test-by-test detail is in the saved JSON file)[/dim]")
 
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     cli(prog_name="saptara")

@@ -45,9 +45,7 @@ class SecurityHTTPClient:
         self.session: Optional[requests.Session] = None
         self.async_session: Optional[aiohttp.ClientSession] = None
 
-    # ------------------------------------------------------------------
-    # Sync context manager
-    # ------------------------------------------------------------------
+    #--- Sync context manager ---
 
     def __enter__(self):
         self.session = requests.Session()
@@ -62,9 +60,7 @@ class SecurityHTTPClient:
         if self.session:
             self.session.close()
 
-    # ------------------------------------------------------------------
-    # Async context manager
-    # ------------------------------------------------------------------
+    #--- Async context manager ---
 
     async def __aenter__(self):
         timeout = aiohttp.ClientTimeout(total=self.config.timeout)
@@ -86,9 +82,7 @@ class SecurityHTTPClient:
         if self.async_session:
             await self.async_session.close()
 
-    # ------------------------------------------------------------------
-    # Core async request
-    # ------------------------------------------------------------------
+    #--- Core async request ---
 
     async def make_async_request(
         self,
@@ -176,9 +170,7 @@ class SecurityHTTPClient:
             logger.debug(f"Client error: {url} — {e}")
             return MockResponse(str(e))
 
-    # ------------------------------------------------------------------
-    # Convenience wrappers
-    # ------------------------------------------------------------------
+    #--- Convenience wrappers ---
 
     async def get(self, endpoint: str, params: Optional[Dict] = None, headers: Optional[Dict] = None):
         """Simple GET with optional query params dict."""
@@ -239,9 +231,7 @@ class SecurityHTTPClient:
         except Exception as e:
             return MockResponse(str(e))
 
-    # ------------------------------------------------------------------
-    # Sync request (kept for legacy use)
-    # ------------------------------------------------------------------
+    #--- Sync request ---
 
     def make_request(
         self,

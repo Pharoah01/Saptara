@@ -42,8 +42,6 @@ SERVICES = {
     "simulator": os.getenv("SIMULATOR_URL", "http://simulator:8003"),
 }
 
-# Fixed pipeline order — scanner must run first, simulator uses its findings,
-# validator confirms defences last.
 PIPELINE = ["scanner", "simulator", "validator"]
 
 orchestration_cache: Dict[str, Dict[str, Any]] = {}
@@ -81,18 +79,14 @@ async def _reload_cache_from_db():
         logger.warning(f"Could not restore cache from DB: {e}")
 
 
-# ---------------------------------------------------------------------------
-# Prometheus
-# ---------------------------------------------------------------------------
+#--- Prometheus ---
 
 @app.get("/metrics", include_in_schema=False)
 async def metrics():
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-# ---------------------------------------------------------------------------
-# Models
-# ---------------------------------------------------------------------------
+#--- Models ---
 
 class OrchestrationRequest(BaseModel):
     config: ScanConfig
@@ -106,9 +100,7 @@ class OrchestrationResponse(BaseModel):
     started_at: datetime
 
 
-# ---------------------------------------------------------------------------
-# Public
-# ---------------------------------------------------------------------------
+#--- Public ---
 
 @app.get("/")
 async def root():
@@ -139,9 +131,7 @@ async def health_check():
     }
 
 
-# ---------------------------------------------------------------------------
-# Protected
-# ---------------------------------------------------------------------------
+#--- Protected ---
 
 @app.post("/orchestrate", response_model=OrchestrationResponse, dependencies=[Depends(verify_api_key)])
 async def start_orchestration(request: OrchestrationRequest, background_tasks: BackgroundTasks):
@@ -233,9 +223,7 @@ async def list_services():
     return {"services": service_status}
 
 
-# ---------------------------------------------------------------------------
-# Pipeline execution  (Scanner → Simulator → Validator)
-# ---------------------------------------------------------------------------
+#--- Pipeline execution ---
 
 async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest):
     """
@@ -250,7 +238,6 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
     api_key = os.getenv("API_KEYS", "saptara-dev-key-change-me").split(",")[0].strip()
     headers = {"X-API-Key": api_key}
 
-    # Persist job to DB immediately
     async with AsyncSessionLocal() as session:
         job = ScanJobRow(
             scan_id=orchestration_id,
@@ -264,7 +251,7 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
         await session.commit()
 
     try:
-        # ── Stage 1: Scanner ──────────────────────────────────────────────
+        #--- Stage 1: Scanner ---
         rec["current_stage"] = "scanner"
         rec["progress"] = 5.0
         logger.info(f"[{orchestration_id}] Stage 1/3 — Scanner")
@@ -286,18 +273,16 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
             )
             raise RuntimeError(f"Scanner failed: {scanner_error}")
 
-        # Extract vulnerability list from scanner to feed simulator
         scanner_findings = _extract_vulnerabilities(scanner_result)
         logger.info(
             f"[{orchestration_id}] Scanner done — "
             f"{len(scanner_findings)} vulnerabilities found"
         )
 
-        # ── Stage 2: Simulator ────────────────────────────────────────────
+        #--- Stage 2: Simulator ---
         rec["current_stage"] = "simulator"
         logger.info(f"[{orchestration_id}] Stage 2/3 — Simulator")
 
-        # Map scanner findings to attack scenarios
         scenarios = _findings_to_scenarios(scanner_findings)
         simulator_result = await _run_service(
             "simulator", request.config, headers,
@@ -308,7 +293,7 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
         await _persist_progress(orchestration_id, rec)
         logger.info(f"[{orchestration_id}] Simulator done")
 
-        # ── Stage 3: Validator ────────────────────────────────────────────
+        #--- Stage 3: Validator ---
         rec["current_stage"] = "validator"
         logger.info(f"[{orchestration_id}] Stage 3/3 — Validator")
 
@@ -320,7 +305,7 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
         rec["progress"] = 100.0
         logger.info(f"[{orchestration_id}] Validator done")
 
-        # ── Finalise ──────────────────────────────────────────────────────
+        #--- Finalise ---
         rec["status"] = "completed"
         rec["current_stage"] = "done"
         rec["completed_at"] = now_ist()
@@ -398,14 +383,12 @@ async def _run_service(
     body = {"config": config.dict(), **extra_body}
 
     async with httpx.AsyncClient(headers=headers, timeout=None) as client:
-        # Start the job
         r = await client.post(f"{url}{endpoint}", json=body, timeout=30.0)
         if r.status_code != 200:
             raise RuntimeError(f"{service_name} failed to start: {r.status_code} {r.text}")
 
         job_id = r.json()[id_key]
 
-        # Poll until done
         while True:
             sr = await client.get(f"{url}/{resource}/{job_id}/status", timeout=10.0)
             if sr.status_code != 200:
@@ -413,7 +396,6 @@ async def _run_service(
 
             data = sr.json()
             if data["status"] in ("completed", "failed", "cancelled"):
-                # Fetch full results (already in DB; this just returns the cache)
                 rr = await client.get(f"{url}/{resource}/{job_id}/results", timeout=10.0)
                 return {
                     "status": data["status"],

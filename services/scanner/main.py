@@ -33,7 +33,6 @@ app = FastAPI(
 )
 
 scanner_engine = ScannerEngine()
-# In-memory cache for fast status lookups — DB is source of truth
 scan_cache: Dict[str, Dict[str, Any]] = {}
 
 
@@ -69,18 +68,14 @@ async def _reload_cache_from_db():
         logger.warning(f"Could not restore scan cache from DB: {e}")
 
 
-# ---------------------------------------------------------------------------
-# Prometheus metrics endpoint
-# ---------------------------------------------------------------------------
+#--- Prometheus metrics endpoint ---
 
 @app.get("/metrics", include_in_schema=False)
 async def metrics():
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-# ---------------------------------------------------------------------------
-# Models
-# ---------------------------------------------------------------------------
+#--- Models ---
 
 class ScanRequest(BaseModel):
     config: ScanConfig
@@ -94,9 +89,7 @@ class ScanResponse(BaseModel):
     started_at: datetime
 
 
-# ---------------------------------------------------------------------------
-# Public endpoints (no auth)
-# ---------------------------------------------------------------------------
+#--- Public endpoints ---
 
 @app.get("/")
 async def root():
@@ -113,9 +106,7 @@ async def health_check():
     }
 
 
-# ---------------------------------------------------------------------------
-# Protected endpoints
-# ---------------------------------------------------------------------------
+#--- Protected endpoints ---
 
 @app.post("/scan", response_model=ScanResponse, dependencies=[Depends(verify_api_key)])
 async def start_scan(scan_request: ScanRequest, background_tasks: BackgroundTasks):
@@ -194,9 +185,7 @@ async def list_scans():
     ]}
 
 
-# ---------------------------------------------------------------------------
-# Background task
-# ---------------------------------------------------------------------------
+#--- Background task ---
 
 async def execute_scan(scan_id: str, config: ScanConfig):
     rec = scan_cache[scan_id]
