@@ -69,6 +69,11 @@ class ScannerEngine:
             TestCategory.CORS_MISCONFIGURATION: self._test_cors,
             TestCategory.SSRF: self._test_ssrf,
             TestCategory.IDOR: self._test_idor,
+            TestCategory.BROKEN_ACCESS_CONTROL: self._test_broken_access_control,
+            TestCategory.API_SECURITY: self._test_api_security,
+            TestCategory.AUTH_FLOW_TESTING: self._test_auth_flows,
+            TestCategory.SUPPLY_CHAIN: self._test_supply_chain,
+            TestCategory.ERROR_HANDLING: self._test_error_handling,
         }
         fn = category_map.get(category)
         if fn:
@@ -1912,94 +1917,2014 @@ class ScannerEngine:
 
         return results
 
-    #--- IDOR ---
+    #--- IDOR (Enhanced) ---
 
     async def _test_idor(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         results = []
 
-        id_values = [
-            "1", "2", "3", "0", "-1", "99999",
-            "00000000-0000-0000-0000-000000000001",
-            "00000000-0000-0000-0000-000000000002",
-            "admin", "root", "system",
-        ]
-
-        idor_endpoints = [
-            ("/api/users/{id}/",          "GET"),
-            ("/api/users/{id}/profile/",  "GET"),
-            ("/api/users/{id}/orders/",   "GET"),
-            ("/api/orders/{id}/",         "GET"),
-            ("/api/invoices/{id}/",       "GET"),
-            ("/api/documents/{id}/",      "GET"),
-            ("/api/files/{id}/",          "GET"),
-            ("/api/messages/{id}/",       "GET"),
-            ("/api/accounts/{id}/",       "GET"),
-            ("/api/admin/users/{id}/",    "GET"),
-        ]
-
+        id_values = self.payload_db.get_idor_id_payloads()
+        idor_endpoints = self.payload_db.get_idor_endpoints()
         ic = config.get_intensity_config()
         if ic["max_payloads"]:
             id_values = id_values[: ic["max_payloads"]]
+        if ic["max_endpoints"]:
+            idor_endpoints = idor_endpoints[: ic["max_endpoints"]]
 
         async with SecurityHTTPClient(config) as client:
-            for endpoint_template, method in idor_endpoints:
-                for obj_id in id_values:
-                    endpoint = endpoint_template.replace("{id}", obj_id)
-                    test_id = f"{scan_id}-idor-{uuid.uuid4().hex[:16]}"
+            async def _probe_idor(endpoint_template, method, resource_type, sensitive_fields, obj_id):
+                endpoint = endpoint_template.replace("{id}", obj_id)
+                test_id = f"{scan_id}-idor-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    json_body = None
+                    if method in ("PUT", "PATCH", "POST"):
+                        json_body = {"test": "probe"}
+                    resp = await client.make_async_request(
+                        method, endpoint,
+                        json_body=json_body,
+                        inject_as="json" if json_body else "query",
+                    )
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    # Check for sensitive data exposure
+                    found_sensitive = [f for f in sensitive_fields if f in body]
+                    generic_sensitive = [k for k in [
+                        "email", "phone", "address", "password", "token",
+                        "secret", "ssn", "credit_card", "date_of_birth",
+                        "salary", "bank_account", "api_key", "private_key",
+                    ] if k in body]
+
+                    if code in (401, 403):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Access correctly denied ({code}) for {resource_type} ID: {obj_id}"
+                    elif code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Object not found (404) for {resource_type} ID: {obj_id}"
+                    elif code == 405:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Method not allowed (405) for {method} {resource_type}"
+                    elif code == 200 and (found_sensitive or generic_sensitive):
+                        all_sensitive = list(set(found_sensitive + generic_sensitive))
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.HIGH
+                        details = (
+                            f"IDOR — sensitive data exposed for {resource_type} ID: {obj_id} "
+                            f"at {endpoint}. Fields: {all_sensitive[:5]}"
+                        )
+                    elif code == 200 and method in ("PUT", "PATCH", "DELETE", "POST"):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.CRITICAL
+                        details = (
+                            f"IDOR — state-changing {method} accepted without ownership check "
+                            f"for {resource_type} ID: {obj_id} at {endpoint}"
+                        )
+                    elif code == 200:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.MEDIUM
+                        details = f"IDOR — {resource_type} accessible without ownership check for ID: {obj_id}"
+                    elif code in (200, 201, 204) and method in ("DELETE", "POST"):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.CRITICAL
+                        details = f"IDOR — destructive {method} accepted for {resource_type} ID: {obj_id}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Response {code} for {resource_type} ID: {obj_id}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                return TestResult(
+                    id=test_id,
+                    category="IDOR",
+                    test_name=f"IDOR {method} {resource_type} [{obj_id[:20]}]",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=obj_id,
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Enforce object-level authorization on every endpoint; "
+                        "use indirect references (UUIDs); verify ownership server-side; "
+                        "implement row-level security in database"
+                    ),
+                )
+
+            # Build tasks for all combinations
+            tasks = [
+                _probe_idor(ep_template, method, resource_type, sensitive_fields, obj_id)
+                for ep_template, method, resource_type, sensitive_fields in idor_endpoints
+                for obj_id in id_values
+            ]
+            results = list(await asyncio.gather(*tasks))
+
+        return results
+
+    #--- A03:2025 Software Supply Chain Failures (NEW) ---
+
+    async def _test_supply_chain(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+        """
+        Software Supply Chain testing (OWASP A03:2025):
+        - Exposed dependency manifests (package.json, requirements.txt, etc.)
+        - CI/CD configuration exposure
+        - Infrastructure-as-Code leaks (Terraform state, Dockerfiles)
+        - Known vulnerable component version detection in headers/responses
+        - SBOM exposure
+        """
+        results = []
+        ic = config.get_intensity_config()
+
+        async with SecurityHTTPClient(config) as client:
+            # --- 1. Dependency manifest exposure ---
+            supply_chain_endpoints = self.payload_db.get_supply_chain_endpoints()
+            if ic["max_endpoints"]:
+                supply_chain_endpoints = supply_chain_endpoints[: ic["max_endpoints"]]
+
+            for endpoint, description, indicators in supply_chain_endpoints:
+                test_id = f"{scan_id}-supply-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request("GET", endpoint)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    if code in (401, 403, 404):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Supply chain artifact not exposed ({code}): {description}"
+                    elif code == 200 and indicators:
+                        found = [p for p in indicators if p in body]
+                        if found:
+                            # Determine severity based on content type
+                            if any(k in endpoint.lower() for k in [
+                                "terraform", "tfstate", ".env", "credentials"
+                            ]):
+                                sev = VulnerabilityLevel.CRITICAL
+                            elif any(k in endpoint.lower() for k in [
+                                "docker", "ci.yml", "workflows", "jenkinsfile"
+                            ]):
+                                sev = VulnerabilityLevel.HIGH
+                            elif any(k in endpoint.lower() for k in [
+                                "lock", "package.json", "requirements"
+                            ]):
+                                sev = VulnerabilityLevel.MEDIUM
+                            else:
+                                sev = VulnerabilityLevel.LOW
+
+                            status = TestStatus.VULNERABLE
+                            level = sev
+                            details = (
+                                f"Supply chain exposure — {description} accessible at {endpoint}. "
+                                f"Matched: {found[:3]}"
+                            )
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"File accessible but no supply chain indicators: {description}"
+                    elif code == 200:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.LOW
+                        details = f"Supply chain file accessible at {endpoint}: {description}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Response {code} for {description}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Supply Chain",
+                    test_name=f"Supply Chain: {description}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method="GET",
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Block access to dependency manifests, lockfiles, and CI/CD configs in production; "
+                        "use .htaccess/nginx rules to deny access to dotfiles; "
+                        "never expose terraform state or SBOM files publicly; "
+                        "audit all dependencies for known CVEs"
+                    ),
+                ))
+
+            # --- 2. Version detection in headers/responses ---
+            version_patterns = self.payload_db.get_supply_chain_version_patterns()
+            test_id = f"{scan_id}-supply-versions-{uuid.uuid4().hex[:16]}"
+            resp = None
+            elapsed = 0.0
+            t0 = time.time()
+            try:
+                resp = await client.make_async_request("GET", "/")
+                elapsed = time.time() - t0
+                headers = {k.lower(): v.lower() for k, v in (getattr(resp, "headers", {}) or {}).items()}
+                body = getattr(resp, "text_content", "").lower()
+
+                vulnerable_versions = []
+                for pattern, desc, severity in version_patterns:
+                    # Check in headers
+                    for header_key, header_val in headers.items():
+                        if pattern in header_key or pattern in header_val:
+                            vulnerable_versions.append((desc, severity))
+                            break
+                    # Check in body (for JS library versions)
+                    if pattern in body:
+                        vulnerable_versions.append((desc, severity))
+
+                if vulnerable_versions:
+                    # Use highest severity found
+                    severity_order = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+                    max_sev = max(vulnerable_versions, key=lambda x: severity_order.get(x[1], 0))
+                    sev_map = {
+                        "critical": VulnerabilityLevel.CRITICAL,
+                        "high": VulnerabilityLevel.HIGH,
+                        "medium": VulnerabilityLevel.MEDIUM,
+                        "low": VulnerabilityLevel.LOW,
+                    }
+                    status = TestStatus.VULNERABLE
+                    level = sev_map.get(max_sev[1], VulnerabilityLevel.MEDIUM)
+                    details = (
+                        f"Vulnerable/outdated components detected: "
+                        f"{', '.join(v[0] for v in vulnerable_versions[:5])}"
+                    )
+                else:
+                    status = TestStatus.PASSED
+                    level = None
+                    details = "No known vulnerable component versions detected in headers/response"
+
+            except Exception as e:
+                status, level, details = TestStatus.ERROR, None, str(e)
+
+            results.append(TestResult(
+                id=test_id,
+                category="Supply Chain",
+                test_name="Vulnerable Component Detection",
+                status=status,
+                vulnerability_level=level,
+                target_url=config.target_url,
+                method="GET",
+                response_code=getattr(resp, "status", None),
+                response_time=elapsed,
+                service_name="scanner",
+                details=details,
+                recommendations=(
+                    "Keep all dependencies updated; use automated vulnerability scanning (Dependabot, Snyk); "
+                    "remove version info from response headers; "
+                    "implement a Software Bill of Materials (SBOM) process"
+                ),
+            ))
+
+        return results
+
+    #--- A10:2025 Mishandling of Exceptional Conditions (NEW) ---
+
+    async def _test_error_handling(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+        """
+        Error handling / exceptional conditions testing (OWASP A10:2025):
+        - Verbose stack traces / debug info in error responses
+        - Unhandled exception type disclosure
+        - Resource exhaustion error behavior
+        - Inconsistent error responses (info leak)
+        """
+        results = []
+        ic = config.get_intensity_config()
+
+        error_payloads = self.payload_db.get_error_handling_payloads()
+        disclosure_patterns = self.payload_db.get_error_disclosure_patterns()
+        if ic["max_payloads"]:
+            error_payloads = error_payloads[: ic["max_payloads"]]
+
+        async with SecurityHTTPClient(config) as client:
+            for description, endpoint, method, payload, trigger_type in error_payloads:
+                test_id = f"{scan_id}-errh-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    kwargs = {}
+
+                    if trigger_type == "missing_ct":
+                        kwargs["raw_body"] = payload.encode() if payload else b""
+                        kwargs["headers"] = {}  # No Content-Type
+                    elif trigger_type == "long_header":
+                        kwargs["headers"] = {"X-Custom-Header": "A" * 10000}
+                    elif trigger_type == "invalid_accept":
+                        kwargs["headers"] = {"Accept": "application/x-invalid-format-12345"}
+                    elif trigger_type == "header_injection":
+                        if "Accept" in description or "SQL" in description:
+                            kwargs["headers"] = {"Accept": "' OR 1=1--"}
+                        else:
+                            kwargs["headers"] = {"Referer": "<script>alert(1)</script>"}
+                    elif trigger_type == "ct_mismatch":
+                        kwargs["raw_body"] = payload.encode() if payload else b""
+                        kwargs["headers"] = {"Content-Type": "application/json"}
+                    elif trigger_type in ("malformed", "empty", "type_mismatch", "depth_bomb",
+                                          "large_payload", "partial", "binary"):
+                        if payload:
+                            kwargs["raw_body"] = payload.encode() if isinstance(payload, str) else payload
+                        kwargs["headers"] = {"Content-Type": "application/json"}
+                    elif trigger_type == "invalid_method":
+                        # Will be handled by method parameter
+                        pass
+
+                    resp = await client.make_async_request(method, endpoint, **kwargs)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    # Check for verbose error disclosure
+                    found_patterns = [p for p in disclosure_patterns if p in body]
+
+                    if code == 500 and found_patterns:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.MEDIUM
+                        details = (
+                            f"Error handling failure — stack trace/debug info exposed for: "
+                            f"{description}. Patterns: {found_patterns[:3]}"
+                        )
+                    elif code == 500 and len(body) > 500:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.LOW
+                        details = (
+                            f"Verbose 500 error — {len(body)} chars returned for: "
+                            f"{description}. May contain sensitive info."
+                        )
+                    elif code == 500:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.LOW
+                        details = f"Unhandled exception (500) for: {description}"
+                    elif found_patterns and code in (400, 404, 422):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.MEDIUM
+                        details = (
+                            f"Error response leaks implementation details ({code}): "
+                            f"{description}. Patterns: {found_patterns[:3]}"
+                        )
+                    elif code in (400, 404, 405, 413, 414, 415, 422):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Error handled gracefully ({code}): {description}"
+                    elif code == 200 and trigger_type in ("overflow", "type_error", "boundary", "malformed"):
+                        # Accepting obviously invalid input without error may indicate poor validation
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.LOW
+                        details = f"Invalid input accepted without error ({code}): {description}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Error condition handled ({code}): {description}"
+
+                except Exception as e:
+                    # Connection errors for resource exhaustion tests are expected
+                    if trigger_type in ("large_payload", "depth_bomb"):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Server correctly rejected resource exhaustion attempt: {description}"
+                    else:
+                        status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Error Handling",
+                    test_name=f"Error Handling: {description[:50]}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=str(payload)[:80] if payload else trigger_type,
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Return generic error messages in production (no stack traces); "
+                        "implement global exception handlers; "
+                        "log errors server-side, not client-side; "
+                        "set resource limits (body size, header size, JSON depth); "
+                        "return consistent error format across all endpoints"
+                    ),
+                ))
+
+        return results
+
+    #--- Authentication Flow Testing (NEW) ---
+
+    async def _test_auth_flows(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+        """
+        Comprehensive authentication flow testing:
+        - OAuth/OIDC misconfiguration (redirect_uri, state, scope)
+        - Password reset flow bypass (token predictability, host poisoning, IDOR)
+        - MFA bypass techniques
+        - Session management abuse (fixation, JWT attacks, concurrent sessions)
+        - User enumeration via auth responses
+        """
+        results = []
+        ic = config.get_intensity_config()
+
+        async with SecurityHTTPClient(config) as client:
+
+            # --- 1. OAuth / OIDC bypass testing ---
+            oauth_payloads = self.payload_db.get_oauth_bypass_payloads()
+            if ic["max_payloads"]:
+                oauth_payloads = oauth_payloads[: ic["max_payloads"]]
+
+            for description, endpoint, method, headers, body, vuln_type in oauth_payloads:
+                test_id = f"{scan_id}-auth-oauth-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    kwargs = {}
+                    if headers:
+                        kwargs["headers"] = headers
+                    if isinstance(body, dict):
+                        # Send as query params for GET, form for POST
+                        if method == "GET":
+                            kwargs["inject_as"] = "query"
+                            # Build query string manually
+                            from urllib.parse import urlencode
+                            query_string = urlencode(body)
+                            actual_endpoint = f"{endpoint}?{query_string}"
+                            resp = await client.make_async_request(method, actual_endpoint, **kwargs)
+                        else:
+                            kwargs["raw_body"] = urlencode(body).encode() if isinstance(body, dict) else body.encode()
+                            if "Content-Type" not in kwargs.get("headers", {}):
+                                kwargs.setdefault("headers", {})["Content-Type"] = "application/x-www-form-urlencoded"
+                            resp = await client.make_async_request(method, endpoint, **kwargs)
+                    elif isinstance(body, str):
+                        kwargs["raw_body"] = body.encode()
+                        resp = await client.make_async_request(method, endpoint, **kwargs)
+                    else:
+                        resp = await client.make_async_request(method, endpoint, **kwargs)
+
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    resp_body = getattr(resp, "text_content", "").lower()
+                    resp_headers = getattr(resp, "headers", {}) or {}
+                    location = resp_headers.get("location", resp_headers.get("Location", ""))
+
+                    if code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"OAuth endpoint not found: {endpoint}"
+                    elif vuln_type == "redirect_uri":
+                        if code in (301, 302, 303, 307, 308) and "evil" in location.lower():
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = (
+                                f"OAuth redirect_uri bypass — redirected to attacker domain: "
+                                f"{description}. Location: {location[:100]}"
+                            )
+                        elif code == 200 and "evil" in resp_body:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = f"OAuth redirect_uri validation weak — attacker URI reflected: {description}"
+                        elif code in (400, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth redirect_uri correctly rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth redirect_uri handled ({code}): {description}"
+                    elif vuln_type == "missing_state":
+                        if code in (200, 301, 302) and "state" not in resp_body and "state" not in location.lower():
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = (
+                                "OAuth CSRF vulnerability — authorization proceeds without state parameter"
+                            )
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = "OAuth state parameter handling OK"
+                    elif vuln_type == "code_reuse":
+                        if code == 200 and any(k in resp_body for k in ["access_token", "token", "refresh"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = f"OAuth code reuse — token issued for reused/expired code: {description}"
+                        elif code in (400, 401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth code reuse correctly rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth token exchange returned {code}: {description}"
+                    elif vuln_type == "client_creds":
+                        if code == 200 and any(k in resp_body for k in ["access_token", "token"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = f"OAuth default client credentials accepted — token issued: {description}"
+                        elif code in (400, 401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth client credentials rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth client_credentials returned {code}: {description}"
+                    elif vuln_type == "scope_escalation":
+                        if code in (200, 301, 302) and "admin" in resp_body:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = f"OAuth scope escalation — admin scope granted: {description}"
+                        elif code in (400, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth scope escalation rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OAuth scope request returned {code}: {description}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"OAuth test returned {code}: {description}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Authentication Flow",
+                    test_name=f"OAuth: {description[:50]}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=str(body)[:100] if body else None,
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Strictly validate redirect_uri against a registered allowlist; "
+                        "require and validate state parameter; "
+                        "invalidate authorization codes after single use; "
+                        "use PKCE for public clients; restrict scopes per client"
+                    ),
+                ))
+
+            # --- 2. Password reset flow testing ---
+            reset_payloads = self.payload_db.get_password_reset_payloads()
+            if ic["max_payloads"]:
+                reset_payloads = reset_payloads[: ic["max_payloads"]]
+
+            for description, endpoint, method, headers, body, vuln_type in reset_payloads:
+                test_id = f"{scan_id}-auth-reset-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request(
+                        method, endpoint,
+                        raw_body=body.encode() if isinstance(body, str) else None,
+                        headers=headers,
+                    )
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    resp_body = getattr(resp, "text_content", "").lower()
+
+                    if code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Password reset endpoint not found: {endpoint}"
+                    elif vuln_type == "user_enum":
+                        # Compare timing - but we can only check response difference
+                        if code == 200:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.LOW
+                            details = (
+                                "User enumeration possible — password reset returns same response "
+                                "for valid and invalid emails (check timing differences)"
+                            )
+                        elif code in (400, 422) and any(
+                            k in resp_body for k in ["not found", "no user", "invalid email", "does not exist"]
+                        ):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = "User enumeration via password reset — different response for invalid email"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Password reset user enum check ({code})"
+                    elif vuln_type == "weak_token":
+                        if code == 200 and any(k in resp_body for k in ["success", "password changed", "reset"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = f"Password reset with weak/predictable token accepted: {description}"
+                        elif code in (400, 401, 403, 422):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Weak reset token correctly rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Reset token test returned {code}: {description}"
+                    elif vuln_type == "token_reuse":
+                        if code == 200 and any(k in resp_body for k in ["success", "changed", "reset"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = "Password reset token reuse — token not invalidated after use"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Token reuse rejected ({code})"
+                    elif vuln_type == "host_poison":
+                        if code == 200 and "evil" in resp_body:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = "Password reset host header poisoning — attacker domain in reset link"
+                        elif code == 200:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = "Password reset accepted but host not reflected"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Host poisoning test returned {code}"
+                    elif vuln_type == "email_inject":
+                        if code == 200:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = f"Email parameter injection accepted: {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Email injection rejected ({code}): {description}"
+                    elif vuln_type == "idor_reset":
+                        if code == 200 and any(k in resp_body for k in ["success", "changed", "reset"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = f"IDOR on password reset — changed another user's password: {description}"
+                        elif code in (400, 401, 403, 422):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"IDOR reset correctly rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"IDOR reset test returned {code}: {description}"
+                    elif vuln_type == "reset_request":
+                        if code == 200:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = "Password reset endpoint active (baseline)"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Password reset returned {code}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Password reset test returned {code}: {description}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Authentication Flow",
+                    test_name=f"Password Reset: {description[:50]}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=body[:80] if isinstance(body, str) else str(body)[:80],
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Use cryptographically random tokens (min 32 bytes); "
+                        "expire tokens after single use and short TTL; "
+                        "never trust Host header for reset links; "
+                        "return identical responses for valid/invalid emails; "
+                        "rate-limit password reset requests"
+                    ),
+                ))
+
+            # --- 3. MFA bypass testing ---
+            mfa_payloads = self.payload_db.get_mfa_bypass_payloads()
+            if ic["max_payloads"]:
+                mfa_payloads = mfa_payloads[: ic["max_payloads"]]
+
+            for description, endpoint, method, headers, body, vuln_type in mfa_payloads:
+                test_id = f"{scan_id}-auth-mfa-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    kwargs = {"headers": headers}
+                    if body:
+                        kwargs["raw_body"] = body.encode() if isinstance(body, str) else None
+
+                    resp = await client.make_async_request(method, endpoint, **kwargs)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    resp_body = getattr(resp, "text_content", "").lower()
+
+                    if code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"MFA endpoint not found: {endpoint}"
+                    elif vuln_type == "skip_mfa" and code == 200:
+                        if any(k in resp_body for k in ["profile", "email", "user_id", "username"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = "MFA bypass — accessed protected resource with mfa_verified=false token"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = "Token with mfa_verified=false did not return protected data"
+                    elif vuln_type == "brute_mfa":
+                        if code == 200 and any(k in resp_body for k in [
+                            "success", "verified", "token", "access_token", "authenticated"
+                        ]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = f"MFA code accepted: {description}"
+                        elif code == 429:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"MFA brute force rate-limited ({code}): {description}"
+                        elif code in (400, 401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"MFA code rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"MFA verify returned {code}: {description}"
+                    elif vuln_type == "disable_mfa":
+                        if code == 200 and any(k in resp_body for k in [
+                            "updated", "success", "disabled", "false"
+                        ]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = f"MFA disabled via profile update without re-authentication: {description}"
+                        elif code in (400, 401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"MFA disable correctly protected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"MFA disable test returned {code}: {description}"
+                    elif vuln_type == "backup_code":
+                        if code == 200 and any(k in resp_body for k in ["verified", "success", "token"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = f"MFA backup code accepted: {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"MFA backup code rejected ({code}): {description}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"MFA test returned {code}: {description}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Authentication Flow",
+                    test_name=f"MFA: {description[:50]}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=body[:80] if isinstance(body, str) else None,
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Rate-limit MFA verification attempts (max 3-5 tries); "
+                        "require re-authentication to disable MFA; "
+                        "use time-limited codes (30s TOTP); "
+                        "enforce MFA check at the middleware level, not just UI"
+                    ),
+                ))
+
+            # --- 4. Session management & JWT abuse ---
+            session_payloads = self.payload_db.get_session_abuse_payloads()
+            if ic["max_payloads"]:
+                session_payloads = session_payloads[: ic["max_payloads"]]
+
+            for description, endpoint, method, headers, body, vuln_type in session_payloads:
+                test_id = f"{scan_id}-auth-sess-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    kwargs = {"headers": headers}
+                    if body:
+                        kwargs["raw_body"] = body.encode() if isinstance(body, str) else None
+
+                    resp = await client.make_async_request(method, endpoint, **kwargs)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    resp_body = getattr(resp, "text_content", "").lower()
+                    resp_headers = getattr(resp, "headers", {}) or {}
+                    set_cookie = resp_headers.get("set-cookie", resp_headers.get("Set-Cookie", ""))
+
+                    if code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Endpoint not found: {endpoint}"
+                    elif vuln_type == "fixation":
+                        if "ATTACKER_FIXED" in set_cookie or (
+                            code == 200 and not set_cookie and "ATTACKER_FIXED" in headers.get("Cookie", "")
+                        ):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = "Session fixation — server did not regenerate session ID after authentication"
+                        elif code == 200 and set_cookie and "ATTACKER_FIXED" not in set_cookie:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = "Session ID rotated after login (fixation prevented)"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Session fixation test returned {code}"
+                    elif vuln_type in ("jwt_none", "jwt_empty_sig"):
+                        if code == 200 and any(k in resp_body for k in [
+                            "user_id", "email", "profile", "username", "role"
+                        ]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = f"JWT vulnerability — {description}: protected data returned with invalid token"
+                        elif code in (401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"JWT correctly rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"JWT test returned {code}: {description}"
+                    elif vuln_type == "jwt_expired":
+                        if code == 200 and any(k in resp_body for k in ["user_id", "email", "profile"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = "JWT expiration not enforced — expired token accepted"
+                        elif code in (401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = "Expired JWT correctly rejected"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Expired JWT test returned {code}"
+                    elif vuln_type in ("jwt_kid", "jwt_jwk"):
+                        if code == 200 and any(k in resp_body for k in ["user_id", "email", "profile"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = f"JWT header injection — {description}: authentication bypassed"
+                        elif code in (401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"JWT header injection rejected ({code}): {description}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"JWT header injection test returned {code}: {description}"
+                    elif vuln_type == "logout_invalidation":
+                        if code == 200 and any(k in resp_body for k in ["user_id", "email", "profile"]):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = "Session not invalidated after logout — old token still valid"
+                        elif code in (401, 403):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = "Session properly invalidated after logout"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Logout invalidation test returned {code}"
+                    elif vuln_type == "concurrent":
+                        # For concurrent sessions, we just note the baseline
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Login endpoint returned {code} — concurrent session check requires multi-step"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Session test returned {code}: {description}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Authentication Flow",
+                    test_name=f"Session: {description[:50]}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=body[:80] if isinstance(body, str) else str(headers.get("Authorization", ""))[:80],
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Regenerate session IDs after authentication; "
+                        "validate JWT signatures strictly (reject alg=none); "
+                        "enforce token expiration; invalidate tokens on logout; "
+                        "implement server-side session revocation"
+                    ),
+                ))
+
+            # --- 5. User enumeration via auth responses ---
+            enum_cases = [
+                ("Valid-format email (nonexistent)",
+                 "/api/auth/login/", "POST",
+                 '{"username":"definitely_not_a_real_user_xyz123@example.com","password":"WrongPass1!"}'),
+                ("Common admin username",
+                 "/api/auth/login/", "POST",
+                 '{"username":"admin","password":"WrongPassword!123"}'),
+                ("Common user username",
+                 "/api/auth/login/", "POST",
+                 '{"username":"user","password":"WrongPassword!123"}'),
+                ("Empty credentials",
+                 "/api/auth/login/", "POST",
+                 '{"username":"","password":""}'),
+            ]
+
+            responses_for_enum = []
+            for description, endpoint, method, body in enum_cases:
+                test_id = f"{scan_id}-auth-enum-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request(
+                        method, endpoint,
+                        raw_body=body.encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    resp_body = getattr(resp, "text_content", "").lower()
+                    responses_for_enum.append((description, code, resp_body, elapsed))
+
+                    # Individual check for enumeration indicators
+                    enum_indicators = [
+                        "user not found", "no such user", "account does not exist",
+                        "invalid username", "username not found", "no account",
+                        "email not registered", "user does not exist",
+                    ]
+                    if any(ind in resp_body for ind in enum_indicators):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.MEDIUM
+                        details = f"User enumeration — different error for invalid user: {description}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Login response generic ({code}): {description}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+                    responses_for_enum.append((description, 0, "", 0.0))
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Authentication Flow",
+                    test_name=f"User Enumeration: {description}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=body[:80],
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Return identical error messages for valid/invalid credentials; "
+                        "use consistent response timing; "
+                        "implement account lockout and CAPTCHA after failed attempts"
+                    ),
+                ))
+
+            # Timing-based enumeration check
+            if len(responses_for_enum) >= 2:
+                times = [r[3] for r in responses_for_enum if r[3] > 0]
+                if times and max(times) > 0:
+                    time_diff = max(times) - min(times)
+                    if time_diff > 0.5:
+                        test_id = f"{scan_id}-auth-enum-timing"
+                        results.append(TestResult(
+                            id=test_id,
+                            category="Authentication Flow",
+                            test_name="User Enumeration: Timing difference",
+                            status=TestStatus.VULNERABLE,
+                            vulnerability_level=VulnerabilityLevel.LOW,
+                            target_url=urljoin(config.target_url, "/api/auth/login/"),
+                            method="POST",
+                            response_time=time_diff,
+                            service_name="scanner",
+                            details=(
+                                f"Timing-based user enumeration possible — "
+                                f"{time_diff:.2f}s difference between responses "
+                                f"(valid vs invalid usernames)"
+                            ),
+                            recommendations=(
+                                "Normalize authentication response times; "
+                                "add constant-time comparison for credentials; "
+                                "add random delay to mask timing differences"
+                            ),
+                        ))
+
+        return results
+
+    #--- API Security (NEW) ---
+
+    async def _test_api_security(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+        """
+        Comprehensive API-specific security testing:
+        - GraphQL introspection and attack queries
+        - REST API content-type confusion
+        - HTTP request smuggling indicators
+        - JSON injection / prototype pollution
+        - API versioning bypass
+        - API endpoint discovery and method probing
+        """
+        results = []
+        ic = config.get_intensity_config()
+
+        async with SecurityHTTPClient(config) as client:
+
+            # --- 1. GraphQL endpoint discovery & introspection ---
+            graphql_endpoints = self.payload_db.get_graphql_endpoints()
+            introspection_queries = self.payload_db.get_graphql_introspection_queries()
+
+            discovered_graphql = []
+
+            for gql_endpoint in graphql_endpoints:
+                for query_payload, description in introspection_queries:
+                    test_id = f"{scan_id}-api-gql-intro-{uuid.uuid4().hex[:16]}"
                     resp = None
                     elapsed = 0.0
                     t0 = time.time()
                     try:
-                        resp = await client.make_async_request(method, endpoint)
+                        resp = await client.make_async_request(
+                            "POST", gql_endpoint,
+                            raw_body=query_payload.encode(),
+                            headers={"Content-Type": "application/json"},
+                        )
                         elapsed = time.time() - t0
                         code = getattr(resp, "status", 0)
                         body = getattr(resp, "text_content", "").lower()
 
-                        sensitive = any(k in body for k in [
-                            "email", "phone", "address", "password",
-                            "token", "secret", "ssn", "credit_card",
-                            "date_of_birth", "salary",
-                        ])
-
-                        if code in (401, 403):
-                            status = TestStatus.PASSED
-                            level = None
-                            details = f"Access correctly denied ({code}) for object ID: {obj_id}"
-                        elif code == 404:
-                            status = TestStatus.PASSED
-                            level = None
-                            details = f"Object not found (404) for ID: {obj_id}"
-                        elif code == 200 and sensitive:
-                            status = TestStatus.VULNERABLE
-                            level = VulnerabilityLevel.HIGH
-                            details = f"IDOR — sensitive data returned without auth for ID: {obj_id} at {endpoint}"
-                        elif code == 200:
+                        if code == 200 and any(k in body for k in [
+                            "__schema", "__type", "querytype", "fields",
+                            "mutationtype", "subscriptiontype",
+                        ]):
                             status = TestStatus.VULNERABLE
                             level = VulnerabilityLevel.MEDIUM
-                            details = f"IDOR possible — object accessible without auth for ID: {obj_id} at {endpoint}"
+                            details = (
+                                f"GraphQL introspection enabled at {gql_endpoint} — "
+                                f"{description}: schema information exposed"
+                            )
+                            discovered_graphql.append(gql_endpoint)
+                        elif code == 200 and "errors" in body and "did you mean" in body:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.LOW
+                            details = (
+                                f"GraphQL field suggestions enabled at {gql_endpoint} — "
+                                f"information leak via error messages"
+                            )
+                            discovered_graphql.append(gql_endpoint)
+                        elif code in (400, 403, 404, 405):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"GraphQL introspection rejected ({code}) at {gql_endpoint}"
+                        elif code == 200:
+                            # Endpoint exists but introspection disabled
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"GraphQL endpoint active but introspection disabled at {gql_endpoint}"
+                            discovered_graphql.append(gql_endpoint)
                         else:
                             status = TestStatus.PASSED
                             level = None
-                            details = f"Response {code} for ID: {obj_id}"
+                            details = f"No GraphQL service at {gql_endpoint} ({code})"
+                    except Exception as e:
+                        status, level, details = TestStatus.ERROR, None, str(e)
+
+                    results.append(TestResult(
+                        id=test_id,
+                        category="API Security",
+                        test_name=f"GraphQL Introspection: {description}",
+                        status=status,
+                        vulnerability_level=level,
+                        target_url=urljoin(config.target_url, gql_endpoint),
+                        method="POST",
+                        payload=query_payload[:100],
+                        response_code=getattr(resp, "status", None),
+                        response_time=elapsed,
+                        service_name="scanner",
+                        details=details,
+                        recommendations=(
+                            "Disable introspection in production; "
+                            "implement query depth limits; "
+                            "use persisted queries / allowlists"
+                        ),
+                    ))
+
+            # --- 2. GraphQL attack queries (on discovered endpoints) ---
+            attack_queries = self.payload_db.get_graphql_attack_queries()
+            if ic["max_payloads"]:
+                attack_queries = attack_queries[: ic["max_payloads"]]
+
+            # Use discovered endpoints or fallback to common ones
+            target_gql_endpoints = list(set(discovered_graphql)) or graphql_endpoints[:3]
+
+            for gql_endpoint in target_gql_endpoints:
+                for query_payload, description, vuln_type in attack_queries:
+                    test_id = f"{scan_id}-api-gql-atk-{uuid.uuid4().hex[:16]}"
+                    resp = None
+                    elapsed = 0.0
+                    t0 = time.time()
+                    try:
+                        resp = await client.make_async_request(
+                            "POST", gql_endpoint,
+                            raw_body=query_payload.encode(),
+                            headers={"Content-Type": "application/json"},
+                        )
+                        elapsed = time.time() - t0
+                        code = getattr(resp, "status", 0)
+                        body = getattr(resp, "text_content", "")
+                        body_lower = body.lower()
+
+                        if code == 404:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"GraphQL endpoint not found: {gql_endpoint}"
+                        elif code == 403 or "blocked" in body_lower or "forbidden" in body_lower:
+                            status = TestStatus.BLOCKED
+                            level = None
+                            details = f"GraphQL attack blocked: {description}"
+                        elif vuln_type == "batch" and code == 200 and body.strip().startswith("["):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = (
+                                f"GraphQL batch queries accepted at {gql_endpoint} — "
+                                f"{description}: data harvesting / DoS risk"
+                            )
+                        elif vuln_type == "batch_dos" and code == 200:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = (
+                                f"GraphQL batch DoS possible — 50 queries accepted "
+                                f"at {gql_endpoint} in {elapsed:.1f}s"
+                            )
+                        elif vuln_type == "depth" and code == 200 and "data" in body_lower:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = (
+                                f"GraphQL depth limit missing — {description} "
+                                f"executed at {gql_endpoint}"
+                            )
+                        elif vuln_type == "alias" and code == 200 and body.count('"email"') > 1:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = (
+                                f"GraphQL alias-based enumeration successful — "
+                                f"multiple records returned via aliases at {gql_endpoint}"
+                            )
+                        elif vuln_type == "alias_mass" and code == 200 and "data" in body_lower:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = (
+                                f"GraphQL mass alias query accepted — "
+                                f"20 aliases in single query at {gql_endpoint}"
+                            )
+                        elif vuln_type == "mutation" and code == 200 and any(
+                            k in body_lower for k in ["id", "role", "admin", "created", "deleted"]
+                        ):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = (
+                                f"GraphQL mutation accepted without auth — "
+                                f"{description} at {gql_endpoint}"
+                            )
+                        elif vuln_type == "sqli" and code == 200 and any(
+                            k in body_lower for k in ["sql syntax", "pg_query", "error"]
+                        ):
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = (
+                                f"SQL injection through GraphQL variable — "
+                                f"DB error leaked at {gql_endpoint}"
+                            )
+                        elif vuln_type == "suggestion" and code == 200 and "did you mean" in body_lower:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.LOW
+                            details = (
+                                f"GraphQL field suggestions enabled — "
+                                f"information disclosure at {gql_endpoint}"
+                            )
+                        elif vuln_type == "prototype_pollution" and code == 200:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = f"Prototype pollution via GraphQL accepted at {gql_endpoint}"
+                        elif code == 400 and "complexity" in body_lower or "depth" in body_lower:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Query complexity/depth limit enforced at {gql_endpoint}"
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"GraphQL attack rejected ({code}): {description}"
 
                     except Exception as e:
                         status, level, details = TestStatus.ERROR, None, str(e)
 
                     results.append(TestResult(
                         id=test_id,
-                        category="IDOR",
-                        test_name=f"IDOR {method} {endpoint}",
+                        category="API Security",
+                        test_name=f"GraphQL Attack: {description[:50]}",
                         status=status,
                         vulnerability_level=level,
-                        target_url=urljoin(config.target_url, endpoint),
-                        method=method,
-                        payload=obj_id,
+                        target_url=urljoin(config.target_url, gql_endpoint),
+                        method="POST",
+                        payload=query_payload[:100],
                         response_code=getattr(resp, "status", None),
                         response_time=elapsed,
                         service_name="scanner",
                         details=details,
-                        recommendations="Enforce object-level authorization on every endpoint; use indirect references (UUIDs); verify ownership server-side on every request",
+                        recommendations=(
+                            "Implement query depth and complexity limits; "
+                            "disable batch queries or rate-limit them; "
+                            "use persisted/allowlisted queries; "
+                            "parameterize all resolvers; require auth on mutations"
+                        ),
                     ))
+
+            # --- 3. REST API content-type confusion & smuggling ---
+            rest_attacks = self.payload_db.get_rest_api_attack_payloads()
+            if ic["max_payloads"]:
+                rest_attacks = rest_attacks[: ic["max_payloads"]]
+
+            for description, method, endpoint, headers, body_payload, vuln_indicator in rest_attacks:
+                test_id = f"{scan_id}-api-rest-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    kwargs = {"headers": headers}
+                    if body_payload:
+                        kwargs["raw_body"] = body_payload.encode() if isinstance(body_payload, str) else body_payload
+
+                    resp = await client.make_async_request(method, endpoint, **kwargs)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    resp_body = getattr(resp, "text_content", "").lower()
+
+                    if code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Endpoint not found: {endpoint}"
+                    elif code == 403 or "blocked" in resp_body or "waf" in resp_body:
+                        status = TestStatus.BLOCKED
+                        level = None
+                        details = f"Attack blocked: {description}"
+                    elif vuln_indicator == "xxe" and any(
+                        k in resp_body for k in ["root:x:", "daemon:x:", "etc/passwd"]
+                    ):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.CRITICAL
+                        details = f"XXE via content-type confusion — file read confirmed: {description}"
+                    elif vuln_indicator == "content_type" and code in (200, 201):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.MEDIUM
+                        details = (
+                            f"Content-type confusion accepted — {description}: "
+                            f"server processed unexpected format ({code})"
+                        )
+                    elif vuln_indicator == "smuggling":
+                        if code == 200 and elapsed > 5.0:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = (
+                                f"HTTP request smuggling possible — "
+                                f"timeout indicator ({elapsed:.1f}s): {description}"
+                            )
+                        elif code != 400:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = (
+                                f"Request smuggling indicator — server did not reject "
+                                f"ambiguous headers ({code}): {description}"
+                            )
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Smuggling probe rejected (400): {description}"
+                    elif vuln_indicator == "json_pollution" and code in (200, 201):
+                        if "admin" in resp_body:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = f"JSON duplicate key pollution accepted with privilege escalation: {description}"
+                        else:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = f"JSON duplicate key handling may be inconsistent: {description}"
+                    elif vuln_indicator == "prototype_pollution" and code in (200, 201):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.HIGH
+                        details = f"Prototype pollution payload accepted: {description}"
+                    elif vuln_indicator == "json_nesting" and code in (200, 201):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.MEDIUM
+                        details = f"Deeply nested JSON accepted without depth limit: {description}"
+                    elif vuln_indicator == "version_bypass" and code == 200:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.HIGH
+                        details = (
+                            f"API version bypass — {description}: "
+                            f"non-existent API version returned content ({code})"
+                        )
+                    elif vuln_indicator == "method_override" and code == 200:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.HIGH
+                        details = f"Method override accepted in REST context: {description}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"API attack rejected ({code}): {description}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="API Security",
+                    test_name=f"REST API: {description[:50]}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=str(body_payload)[:100] if body_payload else str(headers),
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Strictly validate Content-Type headers; "
+                        "reject ambiguous Transfer-Encoding; "
+                        "normalize HTTP methods server-side; "
+                        "enforce API versioning at the gateway level"
+                    ),
+                ))
+
+            # --- 4. API endpoint discovery with method probing ---
+            api_endpoints = self.payload_db.get_api_abuse_endpoints()
+            if ic["max_endpoints"]:
+                api_endpoints = api_endpoints[: ic["max_endpoints"]]
+
+            for endpoint, methods_to_test, ep_description in api_endpoints:
+                # OPTIONS probe first (information disclosure)
+                test_id = f"{scan_id}-api-disc-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request("OPTIONS", endpoint)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    allow_header = (getattr(resp, "headers", {}) or {}).get("allow", "")
+                    resp_body = getattr(resp, "text_content", "").lower()
+
+                    if code == 200 and allow_header:
+                        allowed_methods = [m.strip() for m in allow_header.split(",")]
+                        dangerous = [m for m in allowed_methods if m in ("PUT", "DELETE", "PATCH", "TRACE")]
+                        if dangerous:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = (
+                                f"OPTIONS reveals dangerous methods on {ep_description}: "
+                                f"{allow_header} — {dangerous} may be exploitable"
+                            )
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"OPTIONS on {ep_description}: Allow: {allow_header}"
+                    elif code == 200 and "allow" in resp_body:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.LOW
+                        details = f"OPTIONS endpoint active for {ep_description} — method information leaked in body"
+                    elif code in (401, 403, 404, 405):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"OPTIONS correctly restricted on {ep_description} ({code})"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"OPTIONS returned {code} for {ep_description}"
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="API Security",
+                    test_name=f"API Discovery: OPTIONS {ep_description}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method="OPTIONS",
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Disable OPTIONS in production or restrict to CORS preflight; "
+                        "do not expose allowed methods to unauthenticated users"
+                    ),
+                ))
+
+            # --- 5. JSON/API error handling disclosure ---
+            error_trigger_payloads = [
+                ("/api/users/undefined", "GET", "Non-existent resource"),
+                ("/api/users/%00", "GET", "Null byte in path"),
+                ("/api/users/{{template}}", "GET", "Template syntax in path"),
+                ("/api/", "POST", "Empty POST to API root"),
+                ("/api/users/", "POST", "Invalid JSON body"),
+            ]
+
+            for endpoint, method, description in error_trigger_payloads:
+                test_id = f"{scan_id}-api-err-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    kwargs = {}
+                    if method == "POST" and "Invalid JSON" in description:
+                        kwargs["raw_body"] = b"{invalid json[[["
+                        kwargs["headers"] = {"Content-Type": "application/json"}
+                    elif method == "POST":
+                        kwargs["raw_body"] = b""
+                        kwargs["headers"] = {"Content-Type": "application/json"}
+
+                    resp = await client.make_async_request(method, endpoint, **kwargs)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    # Check for verbose error messages
+                    error_patterns = [
+                        "traceback", "stack trace", "exception", "at line",
+                        "file \"", "syntaxerror", "keyerror", "typeerror",
+                        "valueerror", "module '", "django", "flask",
+                        "express", "spring", "laravel", "rails",
+                        "debug", "node_modules", "site-packages",
+                        "internal server error",
+                    ]
+                    found_patterns = [p for p in error_patterns if p in body]
+
+                    if found_patterns and code in (400, 404, 500):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.MEDIUM
+                        details = (
+                            f"Verbose API error response — {description}: "
+                            f"stack trace / framework info leaked: {found_patterns[:3]}"
+                        )
+                    elif code == 500:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.LOW
+                        details = f"API returns 500 for {description} — potential info leak"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"API error handling secure for {description} ({code})"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="API Security",
+                    test_name=f"API Error Handling: {description}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Return generic error messages in production; "
+                        "disable debug/stack traces; "
+                        "use structured error responses without framework details"
+                    ),
+                ))
+
+        return results
+
+    #--- Broken Access Control (NEW) ---
+
+    async def _test_broken_access_control(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+        """
+        Comprehensive broken access control testing:
+        - Privilege escalation via parameter tampering
+        - HTTP method override bypass
+        - Access control bypass via headers
+        - Forced browsing to admin endpoints
+        - Function-level access control
+        """
+        results = []
+        ic = config.get_intensity_config()
+
+        async with SecurityHTTPClient(config) as client:
+            # --- 1. Privilege escalation via parameter tampering ---
+            escalation_payloads = self.payload_db.get_privilege_escalation_payloads()
+            if ic["max_payloads"]:
+                escalation_payloads = escalation_payloads[: ic["max_payloads"]]
+
+            escalation_targets = [
+                ("/api/users/profile/", "PUT"),
+                ("/api/users/profile/", "PATCH"),
+                ("/api/account/", "PUT"),
+                ("/api/account/settings/", "PUT"),
+                ("/api/users/me/", "PUT"),
+                ("/api/users/me/", "PATCH"),
+                ("/api/register/", "POST"),
+                ("/api/auth/register/", "POST"),
+                ("/api/signup/", "POST"),
+            ]
+
+            async def _probe_escalation(endpoint, method, payload):
+                test_id = f"{scan_id}-bac-esc-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request(
+                        method, endpoint,
+                        json_body=payload,
+                        inject_as="json",
+                    )
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    # Check if privileged fields were accepted
+                    priv_indicators = [
+                        "admin", "superuser", "root", "premium",
+                        "enterprise", "unlimited", "verified",
+                    ]
+                    accepted_priv = any(p in body for p in priv_indicators)
+
+                    if code in (400, 403, 422):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Privilege escalation rejected ({code}): {list(payload.keys())}"
+                    elif code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Endpoint not found: {endpoint}"
+                    elif code == 401:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Authentication required: {endpoint}"
+                    elif code == 200 and accepted_priv:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.CRITICAL
+                        details = (
+                            f"Privilege escalation — {method} {endpoint} accepted "
+                            f"privileged fields: {list(payload.keys())}"
+                        )
+                    elif code in (200, 201):
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.HIGH
+                        details = (
+                            f"Mass assignment possible — {method} {endpoint} accepted "
+                            f"unfiltered fields: {list(payload.keys())}"
+                        )
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Response {code} for privilege escalation attempt"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                return TestResult(
+                    id=test_id,
+                    category="Broken Access Control",
+                    test_name=f"Privilege Escalation {method} {endpoint}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=str(payload),
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Use explicit allowlists for writable fields; "
+                        "never bind raw request body to model; "
+                        "validate role/permission changes through separate admin endpoints"
+                    ),
+                )
+
+            tasks = [
+                _probe_escalation(endpoint, method, payload)
+                for endpoint, method in escalation_targets
+                for payload in escalation_payloads
+            ]
+            results.extend(await asyncio.gather(*tasks))
+
+            # --- 2. Access control bypass via headers ---
+            bypass_headers = self.payload_db.get_access_control_bypass_headers()
+            if ic["max_payloads"]:
+                bypass_headers = bypass_headers[: ic["max_payloads"]]
+
+            admin_endpoints = [
+                ("/api/admin/", "GET"),
+                ("/api/admin/users/", "GET"),
+                ("/api/admin/config/", "GET"),
+                ("/api/admin/dashboard/", "GET"),
+                ("/api/admin/settings/", "GET"),
+                ("/api/internal/", "GET"),
+                ("/api/internal/metrics/", "GET"),
+                ("/admin/", "GET"),
+                ("/admin/panel/", "GET"),
+                ("/management/", "GET"),
+            ]
+
+            async def _probe_header_bypass(endpoint, method, headers):
+                test_id = f"{scan_id}-bac-hdr-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request(
+                        method, endpoint,
+                        headers=headers,
+                    )
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    admin_content = any(k in body for k in [
+                        "admin", "dashboard", "users", "settings",
+                        "configuration", "management", "system",
+                        "metrics", "internal",
+                    ])
+
+                    if code in (401, 403):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Access denied ({code}) with bypass headers on {endpoint}"
+                    elif code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Endpoint not found: {endpoint}"
+                    elif code == 200 and admin_content:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.CRITICAL
+                        details = (
+                            f"Access control bypass — admin content accessible via "
+                            f"header manipulation: {list(headers.keys())} on {endpoint}"
+                        )
+                    elif code == 200:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.HIGH
+                        details = (
+                            f"Possible access control bypass — {endpoint} returned 200 "
+                            f"with headers: {list(headers.keys())}"
+                        )
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Response {code} for header bypass attempt on {endpoint}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                return TestResult(
+                    id=test_id,
+                    category="Broken Access Control",
+                    test_name=f"Header Bypass {endpoint} [{list(headers.keys())[0]}]",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=str(headers),
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Never trust client-supplied headers for authorization; "
+                        "validate X-Forwarded-For only from trusted proxies; "
+                        "implement defense-in-depth access controls"
+                    ),
+                )
+
+            tasks = [
+                _probe_header_bypass(endpoint, method, headers)
+                for endpoint, method in admin_endpoints
+                for headers in bypass_headers
+            ]
+            results.extend(await asyncio.gather(*tasks))
+
+            # --- 3. HTTP method override bypass ---
+            method_override_endpoints = [
+                ("/api/admin/", "Admin panel"),
+                ("/api/admin/users/", "Admin user list"),
+                ("/api/users/1/", "User resource"),
+                ("/api/users/1/delete/", "User deletion"),
+                ("/api/settings/", "Settings"),
+            ]
+
+            override_methods = self.payload_db.get_http_method_override_values()
+
+            for endpoint, label in method_override_endpoints:
+                for override_method in ["GET", "PUT", "DELETE", "PATCH"]:
+                    test_id = f"{scan_id}-bac-methov-{uuid.uuid4().hex[:16]}"
+                    resp = None
+                    elapsed = 0.0
+                    t0 = time.time()
+                    try:
+                        # Send POST with method override header
+                        resp = await client.make_async_request(
+                            "POST", endpoint,
+                            headers={
+                                "X-HTTP-Method-Override": override_method,
+                                "X-HTTP-Method": override_method,
+                                "X-Method-Override": override_method,
+                            },
+                        )
+                        elapsed = time.time() - t0
+                        code = getattr(resp, "status", 0)
+                        body = getattr(resp, "text_content", "").lower()
+
+                        if code in (401, 403, 404, 405):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Method override rejected ({code}): POST→{override_method} on {endpoint}"
+                        elif code == 200 and override_method in ("DELETE", "PUT", "PATCH"):
+                            admin_content = any(k in body for k in [
+                                "deleted", "updated", "success", "admin", "users",
+                            ])
+                            if admin_content:
+                                status = TestStatus.VULNERABLE
+                                level = VulnerabilityLevel.CRITICAL
+                                details = (
+                                    f"Method override bypass — POST→{override_method} accepted "
+                                    f"on {label}: state-changing action performed"
+                                )
+                            else:
+                                status = TestStatus.VULNERABLE
+                                level = VulnerabilityLevel.HIGH
+                                details = (
+                                    f"Method override accepted — POST→{override_method} "
+                                    f"returned 200 on {label}"
+                                )
+                        elif code == 200:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.MEDIUM
+                            details = (
+                                f"Method override bypass — POST→{override_method} accepted "
+                                f"on {label} ({code})"
+                            )
+                        else:
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Response {code} for method override on {label}"
+
+                    except Exception as e:
+                        status, level, details = TestStatus.ERROR, None, str(e)
+
+                    results.append(TestResult(
+                        id=test_id,
+                        category="Broken Access Control",
+                        test_name=f"Method Override POST→{override_method} on {label}",
+                        status=status,
+                        vulnerability_level=level,
+                        target_url=urljoin(config.target_url, endpoint),
+                        method="POST",
+                        payload=f"X-HTTP-Method-Override: {override_method}",
+                        response_code=getattr(resp, "status", None),
+                        response_time=elapsed,
+                        service_name="scanner",
+                        details=details,
+                        recommendations=(
+                            "Disable method override headers in production; "
+                            "enforce access controls on the actual executed method; "
+                            "return 405 for unsupported methods"
+                        ),
+                    ))
+
+            # --- 4. Path manipulation for access control bypass ---
+            path_bypass_variants = [
+                # Case variations
+                ("/api/Admin/", "Case variation /Admin/"),
+                ("/api/ADMIN/", "Case variation /ADMIN/"),
+                ("/Api/admin/", "Case variation /Api/"),
+                # Trailing dot / special chars
+                ("/api/admin./", "Trailing dot"),
+                ("/api/admin../", "Double dot suffix"),
+                ("/api/admin;/", "Semicolon in path"),
+                ("/api/admin%00/", "Null byte in path"),
+                ("/api/admin%20/", "Space-encoded path"),
+                ("/api/admin%09/", "Tab-encoded path"),
+                # Double URL encoding
+                ("/api/%61dmin/", "Partial encoding (%61 = 'a')"),
+                ("/api/admi%6E/", "Partial encoding (%6E = 'n')"),
+                # Path traversal to reach admin
+                ("/api/users/../admin/", "Path traversal to admin"),
+                ("/api/public/../../admin/", "Double traversal to admin"),
+                ("/./api/admin/", "Dot segment prefix"),
+                ("//api/admin/", "Double slash prefix"),
+                ("/api//admin/", "Double slash mid-path"),
+                # Verb + path confusion
+                ("/api/admin", "No trailing slash"),
+                ("/api/admin//", "Double trailing slash"),
+            ]
+
+            for path, label in path_bypass_variants:
+                test_id = f"{scan_id}-bac-path-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request("GET", path)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    admin_indicators = [
+                        "admin", "dashboard", "manage", "users",
+                        "configuration", "settings", "panel",
+                    ]
+                    has_admin_content = any(k in body for k in admin_indicators)
+
+                    if code in (401, 403, 404):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Path bypass rejected ({code}): {label}"
+                    elif code == 200 and has_admin_content:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.CRITICAL
+                        details = f"Path-based access control bypass — {label}: admin content exposed at {path}"
+                    elif code == 200:
+                        status = TestStatus.VULNERABLE
+                        level = VulnerabilityLevel.HIGH
+                        details = f"Path bypass possible — {label}: returned 200 for {path}"
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Response {code} for path bypass: {label}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Broken Access Control",
+                    test_name=f"Path Bypass: {label}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, path),
+                    method="GET",
+                    payload=path,
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Normalize URLs before access control checks; "
+                        "use case-insensitive path matching; "
+                        "strip encoded characters before authorization; "
+                        "implement access control at the framework level, not via URL patterns alone"
+                    ),
+                ))
+
+            # --- 5. Function-level access control (accessing admin functions) ---
+            admin_functions = [
+                ("/api/admin/users/", "GET", None, "List all users"),
+                ("/api/admin/users/", "POST",
+                 {"username": "probe", "role": "admin", "password": "Test123!"},
+                 "Create admin user"),
+                ("/api/admin/config/", "GET", None, "Read system config"),
+                ("/api/admin/config/", "PUT",
+                 {"debug": True, "maintenance": False},
+                 "Modify system config"),
+                ("/api/admin/users/1/ban/", "POST", {}, "Ban user"),
+                ("/api/admin/users/1/role/", "PUT",
+                 {"role": "admin"}, "Change user role"),
+                ("/api/admin/export/", "GET", None, "Export all data"),
+                ("/api/admin/import/", "POST",
+                 {"data": "test"}, "Import data"),
+                ("/api/admin/backup/", "POST", {}, "Trigger backup"),
+                ("/api/admin/cache/clear/", "POST", {}, "Clear cache"),
+                ("/api/admin/logs/", "GET", None, "View system logs"),
+                ("/api/admin/metrics/", "GET", None, "View metrics"),
+                ("/api/system/health/", "GET", None, "System health"),
+                ("/api/system/info/", "GET", None, "System info"),
+                ("/api/internal/debug/", "GET", None, "Internal debug"),
+            ]
+
+            for endpoint, method, json_body, label in admin_functions:
+                test_id = f"{scan_id}-bac-func-{uuid.uuid4().hex[:16]}"
+                resp = None
+                elapsed = 0.0
+                t0 = time.time()
+                try:
+                    resp = await client.make_async_request(
+                        method, endpoint,
+                        json_body=json_body,
+                        inject_as="json" if json_body else "query",
+                    )
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    body = getattr(resp, "text_content", "").lower()
+
+                    if code in (401, 403):
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Admin function correctly protected ({code}): {label}"
+                    elif code == 404:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Admin function not found (404): {label}"
+                    elif code in (200, 201, 204):
+                        sensitive_data = any(k in body for k in [
+                            "users", "config", "system", "debug",
+                            "backup", "export", "log", "metric",
+                            "password", "secret", "key", "token",
+                        ])
+                        if sensitive_data:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.CRITICAL
+                            details = (
+                                f"Function-level access control missing — "
+                                f"{label} ({method} {endpoint}) accessible without admin privileges"
+                            )
+                        else:
+                            status = TestStatus.VULNERABLE
+                            level = VulnerabilityLevel.HIGH
+                            details = (
+                                f"Admin function accessible — {label} "
+                                f"({method} {endpoint}) returned {code}"
+                            )
+                    else:
+                        status = TestStatus.PASSED
+                        level = None
+                        details = f"Response {code} for admin function: {label}"
+
+                except Exception as e:
+                    status, level, details = TestStatus.ERROR, None, str(e)
+
+                results.append(TestResult(
+                    id=test_id,
+                    category="Broken Access Control",
+                    test_name=f"Admin Function: {label}",
+                    status=status,
+                    vulnerability_level=level,
+                    target_url=urljoin(config.target_url, endpoint),
+                    method=method,
+                    payload=str(json_body) if json_body else None,
+                    response_code=getattr(resp, "status", None),
+                    response_time=elapsed,
+                    service_name="scanner",
+                    details=details,
+                    recommendations=(
+                        "Implement role-based access control (RBAC) at the framework/middleware level; "
+                        "deny by default; verify admin role on every admin endpoint; "
+                        "log and alert on unauthorized admin access attempts"
+                    ),
+                ))
 
         return results
 

@@ -64,7 +64,7 @@ SAPTARA is built around three principles:
 ┌──────▼──────┐  ┌─────▼──────┐  ┌────────▼──────┐
 │ Scanner     │  │ Simulator  │  │  Validator    │
 │ :8001       │→→│ :8003      │→→│  :8002        │
-│ 17 OWASP    │  │ Multi-step │  │  8 defence    │
+│ 22 OWASP    │  │ Multi-step │  │  8 defence    │
 │ categories  │  │ exploits   │  │  checks       │
 └──────┬──────┘  └─────┬──────┘  └────────┬──────┘
        │               │                   │
@@ -86,6 +86,7 @@ SAPTARA is built around three principles:
 | Scanner            | 8001 | Vulnerability discovery       |
 | Validator          | 8002 | Defence confirmation          |
 | Simulator          | 8003 | Multi-step exploit simulation |
+| **Dashboard**      | 3001 | **Web UI (Next.js)**          |
 | PostgreSQL         | 5432 | Persistent storage            |
 | Redis              | 6379 | Cache / session store         |
 | Prometheus         | 9090 | Metrics collection            |
@@ -102,7 +103,7 @@ The pipeline is fixed and sequential. It cannot be reordered.
 
 ```
 Stage 1: Scanner
-  └─ Probes target across 17 OWASP-mapped categories
+  └─ Probes target across 22 OWASP-mapped categories
   └─ Injects real HTTP payloads
   └─ Produces a list of confirmed vulnerable categories
 
@@ -122,8 +123,8 @@ The Orchestrator maps Scanner findings to Simulator scenarios:
 
 | Scanner Categories Found                                          | Simulator Scenarios Triggered          |
 |-------------------------------------------------------------------|----------------------------------------|
-| sql_injection, authentication_bypass, command_injection, xxe, ssrf, idor | advanced_attacks                |
-| file_upload_security, cors_misconfiguration, path_traversal       | penetration_testing                    |
+| sql_injection, authentication_bypass, command_injection, xxe, ssrf, idor, broken_access_control, auth_flow_testing | advanced_attacks                |
+| file_upload_security, cors_misconfiguration, path_traversal, api_security | penetration_testing                    |
 | Any finding                                                       | basic_attacks (always included)        |
 
 ---
@@ -132,31 +133,68 @@ The Orchestrator maps Scanner findings to Simulator scenarios:
 
 ### 4.1 Scanner — The Seeker
 
-Probes the target across 23 test methods covering 17 OWASP Top 10 (2021) categories.
+Probes the target across 28 test methods covering 22 OWASP Top 10 (2025) categories.
 
 **Categories:**
 
-| Category               | OWASP Mapping                    |
-|------------------------|----------------------------------|
-| sql_injection          | A03 — Injection                  |
-| xss                    | A03 — Injection                  |
-| command_injection      | A03 — Injection                  |
-| xxe_injection          | A03 — Injection                  |
-| path_traversal         | A01 — Broken Access Control      |
-| authentication_bypass  | A01 — Broken Access Control      |
-| api_enumeration        | A01 — Broken Access Control      |
-| idor                   | A01 — Broken Access Control      |
-| ssl_tls_security       | A02 — Cryptographic Failures     |
-| information_disclosure | A02 — Cryptographic Failures     |
-| security_headers       | A05 — Security Misconfiguration  |
-| cors_misconfiguration  | A05 — Security Misconfiguration  |
-| rate_limiting          | A07 — Auth & Session Failures    |
-| csrf_protection        | A07 — Auth & Session Failures    |
-| file_upload_security   | A08 — Software & Data Integrity  |
-| ssrf                   | A10 — SSRF                       |
-| bot_detection          | General                          |
+| Category               | OWASP 2025 Mapping                         |
+|------------------------|---------------------------------------------|
+| sql_injection          | A05:2025 — Injection                        |
+| xss                    | A05:2025 — Injection                        |
+| command_injection      | A05:2025 — Injection                        |
+| xxe_injection          | A05:2025 — Injection                        |
+| path_traversal         | A01:2025 — Broken Access Control            |
+| authentication_bypass  | A01:2025 — Broken Access Control            |
+| api_enumeration        | A01:2025 — Broken Access Control            |
+| idor                   | A01:2025 — Broken Access Control            |
+| broken_access_control  | A01:2025 — Broken Access Control            |
+| ssl_tls_security       | A04:2025 — Cryptographic Failures           |
+| information_disclosure | A04:2025 — Cryptographic Failures           |
+| security_headers       | A02:2025 — Security Misconfiguration        |
+| cors_misconfiguration  | A02:2025 — Security Misconfiguration        |
+| rate_limiting          | A07:2025 — Authentication Failures          |
+| csrf_protection        | A07:2025 — Authentication Failures          |
+| auth_flow_testing      | A07:2025 — Authentication Failures          |
+| file_upload_security   | A08:2025 — Software or Data Integrity       |
+| ssrf                   | A10:2025 — Mishandling of Exceptions        |
+| api_security           | A06:2025 — Insecure Design                  |
+| supply_chain           | A03:2025 — Software Supply Chain Failures   |
+| error_handling         | A10:2025 — Mishandling of Exceptions        |
+| bot_detection          | General                                     |
 
 **SQL Injection variants:** error-based, time-based blind, union-based.
+
+**IDOR / Broken Access Control testing:**
+- 38 ID payload variants (sequential integers, UUIDs, base64-encoded, MongoDB ObjectIds, boundary values, hash-like IDs)
+- 26 endpoint templates covering user profiles, financial resources, documents, communications, and admin functions
+- State-changing method tests (PUT/PATCH/DELETE on cross-user resources)
+- Sensitive field detection (PII, financial data, credentials)
+
+**Broken Access Control testing (NEW):**
+- Privilege escalation via parameter tampering (47 payloads: role injection, permission manipulation, financial tampering, status manipulation)
+- Access control bypass via 23 HTTP header variants (IP spoofing, URL rewrite, method override)
+- HTTP method override bypass (X-HTTP-Method-Override, X-HTTP-Method, X-Method-Override)
+- Path manipulation bypass (18 variants: case variation, encoding, null bytes, traversal, double slashes)
+- Function-level access control probing (15 admin function tests)
+
+**API Security testing (NEW):**
+- GraphQL introspection detection (6 query variants: full schema, types, queries, mutations, subscriptions, user type sniffing)
+- GraphQL attack queries (14 payloads: batch abuse, recursive DoS, alias enumeration, fragment abuse, directive abuse, SQLi via variables, mutation exploitation, field suggestion info leak)
+- GraphQL endpoint discovery (10 common paths)
+- REST API content-type confusion (4 variants: JSON→XML, XML→JSON, form→JSON, multipart→JSON)
+- HTTP request smuggling indicators (CL.TE, TE.CL, TE.TE obfuscation, H2.CL)
+- JSON injection / prototype pollution (3 variants: duplicate keys, __proto__, nested overflow)
+- API versioning bypass (4 techniques: path-based, header-based, accept header)
+- API endpoint discovery with method probing (15 endpoints × OPTIONS + dangerous method detection)
+- API error handling disclosure (5 error trigger probes)
+
+**Authentication Flow testing (NEW):**
+- OAuth/OIDC bypass (13 payloads: redirect_uri manipulation, missing state, code reuse, client credential stuffing, scope escalation)
+- Password reset flow abuse (10 payloads: token predictability, host header poisoning, email injection, IDOR on reset, user enumeration)
+- MFA bypass (10 payloads: skip verification step, code brute force, disable via profile, backup code abuse)
+- Session management abuse (9 payloads: fixation, JWT alg=none, empty signature, expired token, kid injection, jwk injection, logout invalidation)
+- User enumeration via auth responses (4 probes + timing difference analysis)
+- Auth endpoint discovery (22 common authentication paths)
 
 ### 4.2 Simulator — The Challenger
 
@@ -167,8 +205,8 @@ Executes multi-step attacks that single-pass scanners cannot perform.
 | Scenario ID         | Attacks Included                                                                                      |
 |---------------------|-------------------------------------------------------------------------------------------------------|
 | basic_attacks       | Second-order SQLi, Stored XSS (post then retrieve), Session fixation, HTTP verb tampering            |
-| advanced_attacks    | Mass assignment / privilege escalation, CSRF token bypass (3 variants), Race conditions on one-time actions, IDOR enumeration across 5 resource types, JWT RS256→HS256 algorithm confusion |
-| penetration_testing | GraphQL introspection and batch query abuse, Insecure direct file download                           |
+| advanced_attacks    | Mass assignment / privilege escalation, CSRF token bypass (3 variants), Race conditions on one-time actions, IDOR enumeration across 5 resource types, JWT RS256→HS256 algorithm confusion, **Account takeover via password reset chain**, **MFA bypass → resource access chain**, **Session fixation → authenticated access chain** |
+| penetration_testing | GraphQL introspection and batch query abuse, Insecure direct file download, **IDOR cross-user data modification (5 write scenarios)**, **Privilege escalation chain (register→escalate→admin)**, **Horizontal access via parameter pollution (5 variants)**, **GraphQL mutation chain exploitation**, **GraphQL recursive query DoS**, **REST content-type smuggling + XXE** |
 
 ### 4.3 Validator — The Guardian
 

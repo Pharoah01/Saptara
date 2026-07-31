@@ -426,10 +426,12 @@ def _findings_to_scenarios(findings: list) -> list:
 
     advanced_triggers = {
         "sql_injection", "authentication_bypass", "command_injection",
-        "xxe_injection", "ssrf", "idor",
+        "xxe_injection", "ssrf", "idor", "broken_access_control",
+        "auth_flow_testing",
     }
     pentest_triggers = {
         "file_upload_security", "cors_misconfiguration", "path_traversal",
+        "api_security",
     }
 
     if categories & advanced_triggers:

@@ -8,29 +8,37 @@ from pydantic import BaseModel, Field, validator
 
 
 class TestCategory(str, Enum):
-    """Available test categories — mapped to OWASP Top 10 2021"""
-    # A03 Injection
+    """Available test categories — mapped to OWASP Top 10 2025"""
+    # A05:2025 Injection
     SQL_INJECTION = "sql_injection"
     XSS = "xss"
     COMMAND_INJECTION = "command_injection"
     XXE_INJECTION = "xxe_injection"
-    # A01 Broken Access Control
+    # A01:2025 Broken Access Control
     AUTHENTICATION_BYPASS = "authentication_bypass"
     API_ENUMERATION = "api_enumeration"
     IDOR = "idor"
-    # A02 Cryptographic Failures
+    BROKEN_ACCESS_CONTROL = "broken_access_control"
+    # A04:2025 Cryptographic Failures
     SSL_TLS_SECURITY = "ssl_tls_security"
     INFORMATION_DISCLOSURE = "information_disclosure"
-    # A05 Security Misconfiguration
+    # A02:2025 Security Misconfiguration
     SECURITY_HEADERS = "security_headers"
     CORS_MISCONFIGURATION = "cors_misconfiguration"
-    # A07 Auth & Session Failures
+    # A07:2025 Authentication Failures
     RATE_LIMITING = "rate_limiting"
     CSRF_PROTECTION = "csrf_protection"
-    # A08 Software & Data Integrity
+    AUTH_FLOW_TESTING = "auth_flow_testing"
+    # A08:2025 Software or Data Integrity Failures
     FILE_UPLOAD_SECURITY = "file_upload_security"
-    # A10 SSRF
+    # A10:2025 Mishandling of Exceptional Conditions (NEW)
     SSRF = "ssrf"
+    # A06:2025 Insecure Design / API Security
+    API_SECURITY = "api_security"
+    # A03:2025 Software Supply Chain Failures (NEW)
+    SUPPLY_CHAIN = "supply_chain"
+    # A10:2025 Mishandling of Exceptional Conditions (NEW)
+    ERROR_HANDLING = "error_handling"
     # Other
     PATH_TRAVERSAL = "path_traversal"
     BOT_DETECTION = "bot_detection"

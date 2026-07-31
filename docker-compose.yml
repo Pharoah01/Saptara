@@ -113,6 +113,22 @@ services:
     networks:
       - saptara-network
 
+  # The Dashboard - The Eye (Drishti)
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    ports:
+      - "3001:3001"
+    environment:
+      - ORCHESTRATOR_URL=http://orchestrator:8000
+      - API_KEY=${API_KEYS:-saptara-dev-key-change-me}
+    depends_on:
+      - orchestrator
+    restart: unless-stopped
+    networks:
+      - saptara-network
+
   # The Keeper - The Memory
   database:
     image: postgres:15

@@ -51,7 +51,7 @@ SAPTARA is a production-ready, microservices-based web application security test
 ┌──────▼──────┐  ┌─────▼──────┐  ┌────────▼──────┐
 │ Scanner     │  │ Simulator  │  │  Validator    │
 │ :8001       │→→│ :8003      │→→│  :8002        │
-│ 17 OWASP    │  │ Multi-step │  │  8 defence    │
+│ 22 OWASP    │  │ Multi-step │  │  8 defence    │
 │ categories  │  │ exploits   │  │  checks       │
 └──────┬──────┘  └─────┬──────┘  └────────┬──────┘
        │               │                   │
@@ -70,7 +70,7 @@ SAPTARA is a production-ready, microservices-based web application security test
 
 | Stage | Service | What it does |
 |---|---|---|
-| 1 | **Scanner** | Probes target across 17 OWASP-mapped categories with real HTTP payload injection |
+| 1 | **Scanner** | Probes target across 22 OWASP-mapped categories with real HTTP payload injection |
 | 2 | **Simulator** | Receives scanner findings, executes multi-step exploit confirmation |
 | 3 | **Validator** | Independently confirms presence of security defences |
 
@@ -80,10 +80,15 @@ The Simulator receives the Scanner's confirmed vulnerability categories and sele
 
 ## Features
 
-**Scanner — 17 OWASP Top 10 (2021) categories**
+**Scanner — 22 OWASP Top 10 (2025) categories**
 - SQL Injection (error-based, time-based blind, union-based)
 - XSS, Path Traversal, Command Injection, XXE Injection
 - Authentication Bypass, IDOR, API Enumeration
+- **Broken Access Control (privilege escalation, header bypass, path manipulation, function-level access)**
+- **API Security (GraphQL introspection/attacks, content-type confusion, request smuggling, JSON pollution, API versioning bypass)**
+- **Authentication Flow Testing (OAuth bypass, password reset abuse, MFA bypass, session manipulation, JWT attacks, user enumeration)**
+- **Supply Chain (dependency manifest exposure, vulnerable component detection, CI/CD config leaks)** _(NEW — A03:2025)_
+- **Error Handling (stack trace exposure, verbose errors, resource exhaustion, exception disclosure)** _(NEW — A10:2025)_
 - SSL/TLS Security, Information Disclosure
 - Security Headers, CORS Misconfiguration
 - Rate Limiting, CSRF Protection, File Upload Security
@@ -97,6 +102,15 @@ The Simulator receives the Scanner's confirmed vulnerability categories and sele
 - CSRF token bypass (3 variants)
 - Race conditions on one-time actions
 - IDOR enumeration across 5 resource types
+- **IDOR cross-user data modification (5 write scenarios)**
+- **Privilege escalation chain (register→escalate→admin access)**
+- **Horizontal access via parameter pollution (5 variants)**
+- **GraphQL mutation chain exploitation (unauthenticated admin creation)**
+- **GraphQL recursive query DoS (depth limit bypass)**
+- **Content-type smuggling + XXE on REST endpoints**
+- **Account takeover via password reset chain (host poisoning → token brute)**
+- **MFA bypass chain (login → skip MFA → access protected resource)**
+- **Session fixation chain (pre-set session → login → verify persistence)**
 - HTTP verb tampering
 - JWT RS256 → HS256 algorithm confusion
 - GraphQL introspection and batch query abuse

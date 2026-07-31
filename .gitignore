@@ -105,3 +105,8 @@ grafana_data/
 *.db
 *.sqlite
 *.sqlite3
+
+# Dashboard
+dashboard/node_modules/
+dashboard/.next/
+dashboard/.env.local
