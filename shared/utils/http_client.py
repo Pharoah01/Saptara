@@ -27,6 +27,21 @@ class MockResponse:
         self.request_time = 0.0
 
 
+# CRITICAL: Distinguishes connection/transport errors (MockResponse status=0) from real HTTP responses so unreachable targets report ERROR instead of false VULNERABLE/FAILED.
+def get_response_error(resp: Any) -> Optional[str]:
+    if resp is None:
+        return "No response received from target"
+    if isinstance(resp, MockResponse):
+        return resp.error or "Target unreachable or connection failed (HTTP 0)"
+    err = getattr(resp, "error", None)
+    if isinstance(err, str) and err:
+        return err
+    status = getattr(resp, "status", 0)
+    if isinstance(status, int) and status <= 0:
+        return "Target unreachable or connection failed (HTTP 0)"
+    return None
+
+
 class SecurityHTTPClient:
     """
     HTTP client for security testing.

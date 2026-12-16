@@ -17,7 +17,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig, ScanMode, TestResult, TestStatus, VulnerabilityLevel, TestCategory
-from shared.utils import get_logger, SecurityHTTPClient, query_osv_api, enrich_results
+from shared.utils import get_logger, SecurityHTTPClient, get_response_error, query_osv_api, enrich_results
 from .payloads import PayloadDatabase
 from .tool_integrations import RealToolSuite, extract_packages_from_manifest
 from . import vapt_modules
@@ -211,6 +211,9 @@ class ScannerEngine:
             return list(await asyncio.gather(*tasks))
 
     def _analyze_sql_response(self, resp, payload: str, elapsed: float) -> Tuple:
+        err = get_response_error(resp)
+        if err:
+            return TestStatus.ERROR, None, err
         body = getattr(resp, "text_content", "").lower()
         code = getattr(resp, "status", 0)
 
@@ -334,6 +337,9 @@ class ScannerEngine:
             return list(await asyncio.gather(*tasks))
 
     def _analyze_path_traversal_response(self, resp, payload: str) -> Tuple:
+        err = get_response_error(resp)
+        if err:
+            return TestStatus.ERROR, None, err
         body = getattr(resp, "text_content", "")
         body_lower = body.lower()
         code = getattr(resp, "status", 0)
@@ -427,6 +433,9 @@ class ScannerEngine:
             return list(await asyncio.gather(*tasks))
 
     def _analyze_xss_response(self, resp, payload: str) -> Tuple:
+        err = get_response_error(resp)
+        if err:
+            return TestStatus.ERROR, None, err
         body = getattr(resp, "text_content", "")
         body_lower = body.lower()
         code = getattr(resp, "status", 0)
@@ -515,10 +524,13 @@ class ScannerEngine:
                         inject_as="json" if json_body else "query",
                     )
                     elapsed = time.time() - t0
+                    err = get_response_error(resp)
                     code = getattr(resp, "status", 0)
                     body = getattr(resp, "text_content", "").lower()
 
-                    if code in protected_codes:
+                    if err:
+                        status, level, details = TestStatus.ERROR, None, err
+                    elif code in protected_codes:
                         status = TestStatus.PASSED
                         level = None
                         details = f"Correctly rejected ({code}): {description}"
@@ -608,9 +620,16 @@ class ScannerEngine:
 
                     responses = await asyncio.gather(*tasks, return_exceptions=True)
 
+                    conn_err = None
                     for idx, resp in enumerate(responses):
                         if isinstance(resp, Exception):
                             errors += 1
+                            conn_err = conn_err or str(resp)
+                            continue
+                        err = get_response_error(resp)
+                        if err:
+                            errors += 1
+                            conn_err = conn_err or err
                             continue
                         code = getattr(resp, "status", 0)
                         body_text = getattr(resp, "text_content", "").lower()
@@ -621,7 +640,11 @@ class ScannerEngine:
 
                     elapsed = time.time() - t0
 
-                    if responses_429 > 0:
+                    if errors >= burst_count:
+                        status = TestStatus.ERROR
+                        level = None
+                        details = f"All {burst_count} rate-limit probes failed on {endpoint}: {conn_err}"
+                    elif responses_429 > 0:
                         status = TestStatus.PASSED
                         level = None
                         details = (
@@ -682,6 +705,7 @@ class ScannerEngine:
                             headers={"User-Agent": agent},
                         )
                         elapsed = time.time() - t0
+                        err = get_response_error(resp)
                         code = getattr(resp, "status", 0)
                         body = getattr(resp, "text_content", "").lower()
 
@@ -693,7 +717,11 @@ class ScannerEngine:
                             or "captcha" in body
                         )
 
-                        if blocked:
+                        if err:
+                            status = TestStatus.ERROR
+                            level = None
+                            details = f"Request failed for UA '{agent}' on {endpoint}: {err}"
+                        elif blocked:
                             status = TestStatus.PASSED
                             level = None
                             details = f"Scanner UA '{agent}' correctly blocked on {endpoint} ({code})"
@@ -740,6 +768,7 @@ class ScannerEngine:
                 try:
                     resp = await client.make_async_request("GET", endpoint)
                     elapsed = time.time() - t0
+                    err = get_response_error(resp)
                     code = getattr(resp, "status", 0)
                     body = getattr(resp, "text_content", "").lower()
                     headers = getattr(resp, "headers", {})
@@ -751,7 +780,11 @@ class ScannerEngine:
                         "private", "confidential", "internal",
                     ]
 
-                    if code == 200:
+                    if err:
+                        status = TestStatus.ERROR
+                        level = None
+                        details = f"Probe failed for {endpoint}: {err}"
+                    elif code == 200:
                         found = [p for p in sensitive_patterns if p in body]
                         if found:
                             status = TestStatus.VULNERABLE
@@ -796,9 +829,14 @@ class ScannerEngine:
             trace_test_id = f"{scan_id}-enum-trace"
             try:
                 resp = await client.make_async_request("TRACE", "/")
+                err = get_response_error(resp)
                 code = getattr(resp, "status", 0)
                 body = getattr(resp, "text_content", "").lower()
-                if code == 200 or "trace" in body:
+                if err:
+                    status = TestStatus.ERROR
+                    level = None
+                    details = f"HTTP TRACE check failed: {err}"
+                elif code == 200 or "trace" in body:
                     status = TestStatus.VULNERABLE
                     level = VulnerabilityLevel.MEDIUM
                     details = "HTTP TRACE method enabled — Cross-Site Tracing (XST) attack possible"
@@ -1024,12 +1062,17 @@ class ScannerEngine:
                 try:
                     resp = await client.make_async_request(method, endpoint)
                     elapsed = time.time() - t0
+                    err = get_response_error(resp)
                     code = getattr(resp, "status", 0)
                     body = getattr(resp, "text_content", "")
                     body_lower = body.lower()
                     headers = getattr(resp, "headers", {})
 
-                    if check_headers:
+                    if err:
+                        status = TestStatus.ERROR
+                        level = None
+                        details = f"Request failed for {endpoint}: {err}"
+                    elif check_headers:
                         # Server version banner check
                         server = headers.get("server", "").lower()
                         x_powered = headers.get("x-powered-by", "").lower()
@@ -1150,6 +1193,7 @@ class ScannerEngine:
                             inject_as="json" if json_body else "query",
                         )
                         elapsed = time.time() - t0
+                        err = get_response_error(resp)
                         code = getattr(resp, "status", 0)
                         body = getattr(resp, "text_content", "").lower()
 
@@ -1162,7 +1206,11 @@ class ScannerEngine:
                             or "origin not allowed" in body
                         )
 
-                        if csrf_blocked:
+                        if err:
+                            status = TestStatus.ERROR
+                            level = None
+                            details = f"CSRF check failed on {method} {endpoint}: {err}"
+                        elif csrf_blocked:
                             status = TestStatus.PASSED
                             level = None
                             details = f"CSRF protection active ({code}) — {scenario_name} on {method} {endpoint}"
@@ -1215,6 +1263,9 @@ class ScannerEngine:
         async with SecurityHTTPClient(config) as client:
             try:
                 resp = await client.make_async_request("GET", "/")
+                err = get_response_error(resp)
+                if err:
+                    raise ConnectionError(err)
                 headers = getattr(resp, "headers", {})
                 h = {k.lower(): v for k, v in headers.items()}
             except Exception as e:
@@ -1499,6 +1550,9 @@ class ScannerEngine:
         try:
             async with SecurityHTTPClient(config) as client:
                 resp = await client.make_async_request("GET", "/")
+                err = get_response_error(resp)
+                if err:
+                    raise ConnectionError(err)
                 h = {k.lower(): v for k, v in getattr(resp, "headers", {}).items()}
                 hsts = h.get("strict-transport-security", "")
 
@@ -1819,11 +1873,16 @@ class ScannerEngine:
                             headers={"Origin": origin},
                         )
                         elapsed = time.time() - t0
+                        err = get_response_error(resp)
                         h = {k.lower(): v for k, v in getattr(resp, "headers", {}).items()}
                         acao = h.get("access-control-allow-origin", "")
                         acac = h.get("access-control-allow-credentials", "").lower()
 
-                        if not acao:
+                        if err:
+                            status = TestStatus.ERROR
+                            level = None
+                            details = f"CORS probe failed on {endpoint}: {err}"
+                        elif not acao:
                             status = TestStatus.PASSED
                             level = None
                             details = f"No CORS header returned for origin: {origin}"
@@ -2025,6 +2084,7 @@ class ScannerEngine:
                         inject_as="json" if json_body else "query",
                     )
                     elapsed = time.time() - t0
+                    err = get_response_error(resp)
                     code = getattr(resp, "status", 0)
                     body = getattr(resp, "text_content", "").lower()
 
@@ -2036,7 +2096,9 @@ class ScannerEngine:
                         "salary", "bank_account", "api_key", "private_key",
                     ] if k in body]
 
-                    if code in (401, 403):
+                    if err:
+                        status, level, details = TestStatus.ERROR, None, err
+                    elif code in (401, 403):
                         status = TestStatus.PASSED
                         level = None
                         details = f"Access correctly denied ({code}) for {resource_type} ID: {obj_id}"
@@ -2137,6 +2199,9 @@ class ScannerEngine:
                 try:
                     resp = await client.make_async_request("GET", endpoint)
                     elapsed = time.time() - t0
+                    err = get_response_error(resp)
+                    if err:
+                        raise ConnectionError(err)
                     code = getattr(resp, "status", 0)
                     raw_body = getattr(resp, "text_content", "")
                     body = raw_body.lower()
@@ -2237,6 +2302,9 @@ class ScannerEngine:
             try:
                 resp = await client.make_async_request("GET", "/")
                 elapsed = time.time() - t0
+                err = get_response_error(resp)
+                if err:
+                    raise ConnectionError(err)
                 headers = {k.lower(): v.lower() for k, v in (getattr(resp, "headers", {}) or {}).items()}
                 body = getattr(resp, "text_content", "").lower()
 

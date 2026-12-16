@@ -884,7 +884,7 @@ class RealToolSuite:
         ):
             named_tasks.append(("nmap", self._run_nmap(config, hostname, port, scan_id)))
 
-        if self._tool_allowed("dns_security", config) and hostname:
+        if self._tool_allowed("dns_security", config) and hostname and "." in hostname and not hostname.endswith((".local", ".internal")) and not hostname.replace(".", "").isdigit():
             named_tasks.append(("dns_security", self._run_dns_checks(config, hostname, scan_id)))
 
         if self._tool_allowed("crtsh_api", config) and parsed_url.scheme == "https" and hostname and TestCategory.SSL_TLS_SECURITY in categories:

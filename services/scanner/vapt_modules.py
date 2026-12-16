@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 from shared.models import ScanConfig, TestResult, TestStatus, VulnerabilityLevel
-from shared.utils import SecurityHTTPClient, get_logger
+from shared.utils import SecurityHTTPClient, get_logger, get_response_error
 
 logger = get_logger(__name__)
 
@@ -66,6 +66,9 @@ def parse_openapi_spec(spec_text: str) -> List[Tuple[str, str, List[str]]]:
 
 
 def analyze_ssti_response(resp: Any, payload: str, expected: str) -> Tuple[TestStatus, Optional[VulnerabilityLevel], str]:
+    err = get_response_error(resp)
+    if err:
+        return TestStatus.ERROR, None, err
     body = getattr(resp, "text_content", "") or ""
     code = getattr(resp, "status", 0)
     if code == 403:
@@ -94,6 +97,9 @@ def analyze_nosql_response(
     baseline_len: int,
     payload_desc: str,
 ) -> Tuple[TestStatus, Optional[VulnerabilityLevel], str]:
+    err = get_response_error(resp)
+    if err:
+        return TestStatus.ERROR, None, err
     body = getattr(resp, "text_content", "") or ""
     lower = body.lower()
     code = getattr(resp, "status", 0)
@@ -116,6 +122,9 @@ def analyze_nosql_response(
 
 
 def analyze_crlf_response(resp: Any, marker_header: str = "x-saptara-crlf") -> Tuple[TestStatus, Optional[VulnerabilityLevel], str]:
+    err = get_response_error(resp)
+    if err:
+        return TestStatus.ERROR, None, err
     headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", {}) or {}).items()}
     code = getattr(resp, "status", 0)
     if marker_header in headers:
@@ -139,6 +148,9 @@ def analyze_cache_poisoning_response(
     canary_host: str,
     header_used: str,
 ) -> Tuple[TestStatus, Optional[VulnerabilityLevel], str]:
+    err = get_response_error(resp)
+    if err:
+        return TestStatus.ERROR, None, err
     headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", {}) or {}).items()}
     body = getattr(resp, "text_content", "") or ""
     code = getattr(resp, "status", 0)
@@ -160,6 +172,9 @@ def analyze_deserialization_indicators(
     resp: Any,
     source_label: str,
 ) -> Tuple[TestStatus, Optional[VulnerabilityLevel], str, List[str]]:
+    err = get_response_error(resp)
+    if err:
+        return TestStatus.ERROR, None, err, []
     headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", {}) or {}).items()}
     body = getattr(resp, "text_content", "") or ""
     combined = body + "\n" + headers.get("set-cookie", "")
@@ -423,6 +438,20 @@ async def scan_js_secrets(config: ScanConfig, scan_id: str) -> List[TestResult]:
     results: List[TestResult] = []
     async with SecurityHTTPClient(config) as client:
         root_resp = await client.make_async_request("GET", "/")
+        root_err = get_response_error(root_resp)
+        if root_err:
+            return [TestResult(
+                id=f"{scan_id}-jsec-err-{uuid.uuid4().hex[:10]}",
+                category="JS Secrets",
+                test_name="JS Bundle Discovery",
+                status=TestStatus.ERROR,
+                vulnerability_level=None,
+                target_url=config.target_url,
+                method="GET",
+                response_code=getattr(root_resp, "status", None),
+                service_name="scanner",
+                details=f"Could not fetch root HTML to discover JS bundles: {root_err}",
+            )]
         body = getattr(root_resp, "text_content", "") or ""
         scripts = sorted(set(re.findall(r"""<script[^>]+src=["']([^"']+)["']""", body, flags=re.IGNORECASE)))[:12]
 
@@ -430,6 +459,22 @@ async def scan_js_secrets(config: ScanConfig, scan_id: str) -> List[TestResult]:
             js_url = urljoin(config.target_url, src)
             t0 = time.time()
             js_resp = await client.make_async_request("GET", js_url if urlparse(js_url).netloc == urlparse(config.target_url).netloc else src)
+            js_err = get_response_error(js_resp)
+            if js_err:
+                results.append(TestResult(
+                    id=f"{scan_id}-jsec-{uuid.uuid4().hex[:10]}",
+                    category="JS Secrets",
+                    test_name=f"JS Bundle Secret Scan: {src[:50]}",
+                    status=TestStatus.ERROR,
+                    vulnerability_level=None,
+                    target_url=js_url,
+                    method="GET",
+                    response_code=getattr(js_resp, "status", None),
+                    response_time=time.time() - t0,
+                    service_name="scanner",
+                    details=f"Failed to fetch JS bundle {js_url}: {js_err}",
+                ))
+                continue
             js_body = getattr(js_resp, "text_content", "") or ""
             secrets, api_paths = analyze_js_bundle(js_url, js_body)
 
@@ -608,8 +653,12 @@ async def scan_websocket_security(config: ScanConfig, scan_id: str) -> List[Test
                 },
                 allow_redirects=False,
             )
+            ws_err = get_response_error(resp)
             code = getattr(resp, "status", 0)
-            if code == 101:
+            if ws_err:
+                st, lvl = TestStatus.ERROR, None
+                details = f"WebSocket check failed on {ep}: {ws_err}"
+            elif code == 101:
                 st, lvl = TestStatus.VULNERABLE, VulnerabilityLevel.HIGH
                 details = f"WebSocket endpoint {ep} accepted HTTP 101 Upgrade with untrusted Origin: https://evil-attacker.example (CSWSH)."
             else:
@@ -641,12 +690,17 @@ async def scan_http_smuggling(config: ScanConfig, scan_id: str) -> List[TestResu
     ]
     async with SecurityHTTPClient(config) as client:
         base = await client.make_async_request("GET", "/admin")
+        base_err = get_response_error(base)
         base_code = getattr(base, "status", 0)
         for label, hdrs in hop_headers:
             t0 = time.time()
             resp = await client.make_async_request("GET", "/admin", headers=hdrs)
+            smug_err = base_err or get_response_error(resp)
             code = getattr(resp, "status", 0)
-            if base_code in (401, 403) and code == 200:
+            if smug_err:
+                st, lvl = TestStatus.ERROR, None
+                details = f"{label} failed: {smug_err}"
+            elif base_code in (401, 403) and code == 200:
                 st, lvl = TestStatus.VULNERABLE, VulnerabilityLevel.HIGH
                 details = f"{label} bypassed HTTP {base_code} access control to HTTP 200."
             else:

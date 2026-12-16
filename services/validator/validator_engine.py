@@ -11,7 +11,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig, ScanMode, TestResult, TestStatus, VulnerabilityLevel
-from shared.utils import get_logger, SecurityHTTPClient, is_tool_available, run_tool_command, enrich_results
+from shared.utils import get_logger, SecurityHTTPClient, get_response_error, is_tool_available, run_tool_command, enrich_results
 
 logger = get_logger(__name__)
 
@@ -106,8 +106,11 @@ class ValidatorEngine:
                         'GET', '/api/challenges/',
                         headers={'User-Agent': agent}
                     )
-                    
-                    if "Access denied" in getattr(response, 'text_content', '') or response.status == 403:
+                    err = get_response_error(response)
+                    if err:
+                        status = TestStatus.ERROR
+                        details = f"Bot protection check failed: {err}"
+                    elif "Access denied" in getattr(response, 'text_content', '') or response.status == 403:
                         status = TestStatus.PASSED
                         details = f"Bot {agent} correctly blocked"
                     else:
@@ -155,10 +158,13 @@ class ValidatorEngine:
                         'GET', '/api/auth/login/',
                         payload=payload
                     )
-                    
+                    err = get_response_error(response)
                     response_text = getattr(response, 'text_content', '').lower()
-                    
-                    if "security" in response_text or response.status == 403:
+
+                    if err:
+                        status = TestStatus.ERROR
+                        details = f"Security middleware check failed: {err}"
+                    elif "security" in response_text or response.status == 403:
                         status = TestStatus.PASSED
                         details = "SQL injection correctly detected and blocked"
                     else:
@@ -199,6 +205,8 @@ class ValidatorEngine:
         
         async with SecurityHTTPClient(config) as client:
             blocked_count = 0
+            error_count = 0
+            conn_err = None
             rapid_requests = 15
             
             try:
@@ -207,13 +215,19 @@ class ValidatorEngine:
                         'POST', '/api/auth/login/',
                         payload=f'{{"username": "test{i}", "password": "password"}}'
                     )
-                    
-                    if response.status == 429 or "rate limit" in getattr(response, 'text_content', '').lower():
+                    err = get_response_error(response)
+                    if err:
+                        error_count += 1
+                        conn_err = conn_err or err
+                    elif response.status == 429 or "rate limit" in getattr(response, 'text_content', '').lower():
                         blocked_count += 1
                     
                     await asyncio.sleep(0.1)
                 
-                if blocked_count > 0:
+                if error_count >= rapid_requests:
+                    status = TestStatus.ERROR
+                    details = f"All {rapid_requests} rate-limit requests failed: {conn_err}"
+                elif blocked_count > 0:
                     status = TestStatus.PASSED
                     details = f"Rate limiting active - {blocked_count}/{rapid_requests} requests blocked"
                 else:
@@ -255,6 +269,9 @@ class ValidatorEngine:
                 # Test session cookie security
                 response = await client.make_async_request('POST', '/api/auth/login/',
                                                          '{"username": "testuser", "password": "testpass"}')
+                err = get_response_error(response)
+                if err:
+                    raise ConnectionError(err)
                 
                 cookies = getattr(response, 'cookies', {})
                 session_cookie = None
@@ -323,10 +340,13 @@ class ValidatorEngine:
                 # Test CSRF protection on state-changing operations
                 response = await client.make_async_request('POST', '/api/users/profile/',
                                                          '{"name": "Test User", "email": "test@example.com"}')
-                
+                err = get_response_error(response)
                 response_text = getattr(response, 'text_content', '').lower()
-                
-                if response.status == 403 and ('csrf' in response_text or 'forbidden' in response_text):
+
+                if err:
+                    status = TestStatus.ERROR
+                    details = f"CSRF protection check failed: {err}"
+                elif response.status == 403 and ('csrf' in response_text or 'forbidden' in response_text):
                     status = TestStatus.PASSED
                     details = "CSRF protection active - request blocked"
                 elif response.status == 400 and 'csrf' in response_text:
@@ -393,6 +413,7 @@ class ValidatorEngine:
                 
                 try:
                     response = await client.make_async_request('POST', test_case['endpoint'], test_case['payload'])
+                    err = get_response_error(response)
                     response_text = getattr(response, 'text_content', '').lower()
                     
                     is_blocked = (response.status in [400, 403] or 
@@ -400,7 +421,10 @@ class ValidatorEngine:
                                 'blocked' in response_text or
                                 'security' in response_text)
                     
-                    if test_case['expected_blocked'] and is_blocked:
+                    if err:
+                        status = TestStatus.ERROR
+                        details = f"Input validation check failed: {err}"
+                    elif test_case['expected_blocked'] and is_blocked:
                         status = TestStatus.PASSED
                         details = f"Malicious input correctly blocked: {test_case['name']}"
                     elif test_case['expected_blocked'] and not is_blocked:
@@ -445,7 +469,11 @@ class ValidatorEngine:
         async with SecurityHTTPClient(config) as client:
             try:
                 response = await client.make_async_request('GET', '/')
-                headers = getattr(response, 'headers', {})
+                err = get_response_error(response)
+                if err:
+                    raise ConnectionError(err)
+                raw_headers = getattr(response, 'headers', {}) or {}
+                headers = {str(k).lower(): str(v) for k, v in raw_headers.items()}
                 
                 # Required security headers
                 required_headers = {
@@ -460,7 +488,7 @@ class ValidatorEngine:
                 present_headers = []
                 
                 for header, expected in required_headers.items():
-                    header_value = headers.get(header, '').lower()
+                    header_value = headers.get(header.lower(), '').lower()
                     
                     if not header_value:
                         missing_headers.append(header)
@@ -530,8 +558,12 @@ class ValidatorEngine:
         async with SecurityHTTPClient(config) as client:
             try:
                 response = await client.make_async_request('GET', '/robots.txt')
+                err = get_response_error(response)
                 
-                if response.status == 200:
+                if err:
+                    status = TestStatus.ERROR
+                    details = f"Robots.txt check failed: {err}"
+                elif response.status == 200:
                     robots_content = getattr(response, 'text_content', '').lower()
                     
                     # Check for sensitive paths that should be disallowed

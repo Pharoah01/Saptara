@@ -338,3 +338,69 @@ class TestScannerToolsOnlyMode:
         mock_builtin.assert_not_called()
         assert results == [fake_result]
         assert any("Running" in (e.get("event") or "") for e in events)
+
+
+class TestUnreachableMockResponseHandling:
+    def test_get_response_error_helper(self):
+        from shared.utils.http_client import MockResponse, get_response_error
+        from unittest.mock import Mock
+
+        err_resp = MockResponse("Connection refused")
+        assert get_response_error(err_resp) == "Connection refused"
+
+        ok_mock = Mock()
+        ok_mock.status = 200
+        assert get_response_error(ok_mock) is None
+
+        zero_mock = Mock()
+        zero_mock.status = 0
+        assert "HTTP 0" in (get_response_error(zero_mock) or "")
+
+    def test_unreachable_target_reports_error_not_vulnerable_or_failed(self):
+        from shared.utils.http_client import MockResponse
+        from services.scanner.vapt_modules import (
+            analyze_ssti_response,
+            analyze_crlf_response,
+            analyze_cache_poisoning_response,
+        )
+        from services.validator.validator_engine import ValidatorEngine
+
+        down = MockResponse("Cannot connect to host localhost:3001")
+        cfg = ScanConfig(
+            target_url="http://localhost:3001",
+            test_categories=[TestCategory.SECURITY_HEADERS, TestCategory.BOT_DETECTION],
+            scan_mode=ScanMode.PAYLOADS_ONLY,
+        )
+
+        scanner = ScannerEngine()
+        assert scanner._analyze_sql_response(down, "' OR 1=1", 0.0)[0] == TestStatus.ERROR
+        assert analyze_ssti_response(down, "{{7*7}}", "49")[0] == TestStatus.ERROR
+        assert analyze_crlf_response(down)[0] == TestStatus.ERROR
+        assert analyze_cache_poisoning_response(down, "c.test", "X-Host")[0] == TestStatus.ERROR
+
+        class FakeClient:
+            def __init__(self, *_args, **_kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_args):
+                return False
+            async def make_async_request(self, *_args, **_kwargs):
+                return down
+
+        with patch("services.scanner.scanner_engine.SecurityHTTPClient", FakeClient):
+            hdr_results = asyncio.run(scanner._test_security_headers(cfg, "scan-down"))
+            bot_results = asyncio.run(scanner._test_bot_detection(cfg, "scan-down"))
+
+        assert hdr_results and all(r.status == TestStatus.ERROR for r in hdr_results)
+        assert not any(r.status == TestStatus.VULNERABLE for r in hdr_results)
+        assert bot_results and all(r.status == TestStatus.ERROR for r in bot_results)
+        assert not any(r.status == TestStatus.VULNERABLE for r in bot_results)
+
+        validator = ValidatorEngine()
+        with patch("services.validator.validator_engine.SecurityHTTPClient", FakeClient):
+            val_hdr = asyncio.run(validator._validate_security_headers(cfg, "val-down"))
+            val_bot = asyncio.run(validator._validate_bot_protection(cfg, "val-down"))
+
+        assert val_hdr and all(r.status == TestStatus.ERROR for r in val_hdr)
+        assert val_bot and all(r.status == TestStatus.ERROR for r in val_bot)

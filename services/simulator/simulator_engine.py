@@ -17,7 +17,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig, TestResult, TestStatus, VulnerabilityLevel
-from shared.utils import get_logger, SecurityHTTPClient, enrich_results
+from shared.utils import get_logger, SecurityHTTPClient, get_response_error, enrich_results
 
 logger = get_logger(__name__)
 
@@ -160,13 +160,16 @@ class SimulatorEngine:
                             inject_as=inject_as, field_name=field,
                         )
                         elapsed = time.time() - t0
+                        err = get_response_error(resp)
                         code = getattr(resp, "status", 0)
                         body = getattr(resp, "text_content", "").lower()
                         db_errors = [
                             "sql syntax", "mysql_fetch", "pg_query", "ora-",
                             "sqlite3", "odbc", "unclosed quotation",
                         ]
-                        if self._is_blocked(resp):
+                        if err:
+                            st, lvl, detail = TestStatus.ERROR, None, err
+                        elif self._is_blocked(resp):
                             st, lvl, detail = TestStatus.BLOCKED, None, f"SQLi probe blocked on {endpoint}"
                         elif any(e in body for e in db_errors):
                             st = TestStatus.VULNERABLE
@@ -216,8 +219,11 @@ class SimulatorEngine:
                             inject_as=inject_as, field_name=field,
                         )
                         elapsed = time.time() - t0
+                        err = get_response_error(resp)
                         body = getattr(resp, "text_content", "")
-                        if self._is_blocked(resp):
+                        if err:
+                            st, lvl, detail = TestStatus.ERROR, None, err
+                        elif self._is_blocked(resp):
                             st, lvl, detail = TestStatus.BLOCKED, None, f"XSS probe blocked on {endpoint}"
                         elif payload in body:
                             st = TestStatus.VULNERABLE
@@ -263,9 +269,12 @@ class SimulatorEngine:
                             allow_redirects=False,
                         )
                         elapsed = time.time() - t0
+                        err = get_response_error(resp)
                         code = getattr(resp, "status", 0)
                         location = (getattr(resp, "headers", {}) or {}).get("location", "")
-                        if code in (301, 302, 303, 307, 308) and "evil.com" in location:
+                        if err:
+                            st, lvl, detail = TestStatus.ERROR, None, err
+                        elif code in (301, 302, 303, 307, 308) and "evil.com" in location:
                             st = TestStatus.VULNERABLE
                             lvl = VulnerabilityLevel.MEDIUM
                             detail = f"Open redirect confirmed — Location: {location}"
@@ -300,8 +309,11 @@ class SimulatorEngine:
                         headers={"Host": payload},
                     )
                     elapsed = time.time() - t0
+                    err = get_response_error(resp)
                     body = getattr(resp, "text_content", "").lower()
-                    if payload.lower() in body:
+                    if err:
+                        st, lvl, detail = TestStatus.ERROR, None, err
+                    elif payload.lower() in body:
                         st = TestStatus.VULNERABLE
                         lvl = VulnerabilityLevel.HIGH
                         detail = f"Host header reflected in response body — password-reset link poisoning possible"

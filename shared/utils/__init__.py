@@ -3,7 +3,7 @@ Shared utilities for the security testing suite
 """
 
 from .logger import get_logger, setup_logging
-from .http_client import SecurityHTTPClient
+from .http_client import SecurityHTTPClient, get_response_error
 from .timezone import now_ist, IST
 from .tool_runner import (
     ToolExecutionResult,
@@ -22,6 +22,7 @@ __all__ = [
     'get_logger',
     'setup_logging',
     'SecurityHTTPClient',
+    'get_response_error',
     'now_ist',
     'IST',
     'ToolExecutionResult',
