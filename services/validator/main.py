@@ -106,6 +106,10 @@ async def start_validation(request: ValidationRequest, background_tasks: Backgro
         "config": request.config.dict(),
         "status": "running",
         "progress": 0.0,
+        "current_task": "Initializing validator",
+        "tests_run": 0,
+        "vulnerabilities_found": 0,
+        "events": ["[validator] Validation queued"],
         "results": [],
         "features_validated": 0,
         "started_at": now,
@@ -138,8 +142,21 @@ async def get_validation_results(validation_id: str):
 async def execute_validation(validation_id: str, config: ScanConfig):
     rec = validation_cache[validation_id]
     start = time.time()
+
+    def _on_progress(update_data: Dict[str, Any]):
+        rec["progress"] = update_data.get("progress", rec["progress"])
+        rec["current_task"] = update_data.get("current_task", rec.get("current_task", ""))
+        rec["tests_run"] = update_data.get("tests_run", rec.get("tests_run", 0))
+        rec["vulnerabilities_found"] = update_data.get("vulns_found", rec.get("vulnerabilities_found", 0))
+        evt = update_data.get("event")
+        if evt:
+            events = rec.setdefault("events", [])
+            events.append(evt)
+            if len(events) > 50:
+                del events[:-50]
+
     try:
-        results = await validator_engine.execute_validation(config, validation_id)
+        results = await validator_engine.execute_validation(config, validation_id, progress_callback=_on_progress)
 
         async with AsyncSessionLocal() as session:
             job = ScanJobRow(

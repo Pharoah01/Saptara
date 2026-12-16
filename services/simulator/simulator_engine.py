@@ -9,7 +9,7 @@ Covers two distinct roles:
 import asyncio
 import time
 import uuid
-from typing import List, Dict, Any
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin
 
 import sys
@@ -38,6 +38,7 @@ class SimulatorEngine:
         config: ScanConfig,
         scenarios: List[str],
         simulation_id: str,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> List[TestResult]:
         logger.info(f"Starting simulation {simulation_id} for {config.target_url}")
         results: List[TestResult] = []
@@ -48,16 +49,39 @@ class SimulatorEngine:
             "penetration_testing": self._simulate_penetration_testing,
         }
 
+        state = {"completed": 0, "total": max(1, len(scenarios)), "tests_run": 0, "vulns_found": 0}
+
         async def _run_scenario(scenario: str):
             fn = scenario_map.get(scenario)
             if not fn:
                 logger.warning(f"Unknown scenario: {scenario}")
                 return []
+            if progress_callback:
+                progress_callback({
+                    "current_task": scenario,
+                    "progress": round((state["completed"] / state["total"]) * 90.0, 1),
+                    "tests_run": state["tests_run"],
+                    "vulns_found": state["vulns_found"],
+                    "event": f"[simulator] Running {scenario}...",
+                })
             try:
-                return await fn(config, simulation_id)
+                out = await fn(config, simulation_id)
             except Exception as e:
                 logger.error(f"Scenario {scenario} failed: {e}")
-                return []
+                out = []
+            state["completed"] += 1
+            state["tests_run"] += len(out)
+            issues = sum(1 for r in out if r.is_security_issue())
+            state["vulns_found"] += issues
+            if progress_callback:
+                progress_callback({
+                    "current_task": scenario,
+                    "progress": round((state["completed"] / state["total"]) * 95.0, 1),
+                    "tests_run": state["tests_run"],
+                    "vulns_found": state["vulns_found"],
+                    "event": f"[simulator] {scenario}: {len(out)} check(s), {issues} issue(s)",
+                })
+            return out
 
         batches = await asyncio.gather(*[_run_scenario(s) for s in scenarios])
         results = enrich_results([r for batch in batches for r in batch])

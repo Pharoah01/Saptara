@@ -3,7 +3,7 @@ Core validation engine for security feature validation
 """
 
 import asyncio
-from typing import List
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin
 
 import sys
@@ -19,27 +19,56 @@ logger = get_logger(__name__)
 class ValidatorEngine:
     """Core security feature validation engine"""
     
-    async def execute_validation(self, config: ScanConfig, validation_id: str) -> List[TestResult]:
+    async def execute_validation(
+        self,
+        config: ScanConfig,
+        validation_id: str,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> List[TestResult]:
         """Execute security feature validation"""
         logger.info(f"Starting validation {validation_id} for {config.target_url}")
 
-        async def _run(fn):
+        checks = [
+            ("bot_protection", self._validate_bot_protection),
+            ("security_middleware", self._validate_security_middleware),
+            ("rate_limiting", self._validate_rate_limiting),
+            ("session_security", self._validate_session_security),
+            ("csrf_protection", self._validate_csrf_protection),
+            ("input_validation", self._validate_input_validation),
+            ("security_headers", self._validate_security_headers),
+            ("robots_txt", self._validate_robots_txt),
+        ]
+        state = {"completed": 0, "total": len(checks), "tests_run": 0, "vulns_found": 0}
+
+        async def _run(name: str, fn):
+            if progress_callback:
+                progress_callback({
+                    "current_task": name,
+                    "progress": round((state["completed"] / state["total"]) * 90.0, 1),
+                    "tests_run": state["tests_run"],
+                    "vulns_found": state["vulns_found"],
+                    "event": f"[validator] Checking {name}...",
+                })
             try:
-                return await fn(config, validation_id)
+                out = await fn(config, validation_id)
             except Exception as e:
                 logger.error(f"Validation test {fn.__name__} failed: {e}")
-                return []
+                out = []
+            state["completed"] += 1
+            state["tests_run"] += len(out)
+            issues = sum(1 for r in out if r.is_security_issue())
+            state["vulns_found"] += issues
+            if progress_callback:
+                progress_callback({
+                    "current_task": name,
+                    "progress": round((state["completed"] / state["total"]) * 95.0, 1),
+                    "tests_run": state["tests_run"],
+                    "vulns_found": state["vulns_found"],
+                    "event": f"[validator] {name}: {len(out)} check(s), {issues} failed",
+                })
+            return out
 
-        batches = await asyncio.gather(*[
-            _run(self._validate_bot_protection),
-            _run(self._validate_security_middleware),
-            _run(self._validate_rate_limiting),
-            _run(self._validate_session_security),
-            _run(self._validate_csrf_protection),
-            _run(self._validate_input_validation),
-            _run(self._validate_security_headers),
-            _run(self._validate_robots_txt),
-        ])
+        batches = await asyncio.gather(*[_run(n, fn) for n, fn in checks])
         results = enrich_results([r for batch in batches for r in batch])
         logger.info(f"Validation {validation_id} completed with {len(results)} results")
         return results

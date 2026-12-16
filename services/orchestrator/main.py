@@ -170,6 +170,9 @@ async def start_orchestration(request: OrchestrationRequest, background_tasks: B
         "status": "running",
         "progress": 0.0,
         "current_stage": "scanner",
+        "current_task": "Initializing scanner",
+        "live_stats": {"tests_run": 0, "vulns_found": 0},
+        "live_events": [f"[{now.strftime('%H:%M:%S')}] Pipeline accepted for {request.config.target_url}"],
         "service_results": {},
         "started_at": now,
         "completed_at": None,
@@ -310,22 +313,59 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
         session.add(job)
         await session.commit()
 
+    def _make_stage_cb(base_pct: float, span_pct: float, stage_label: str):
+        seen_events: set = set()
+        stage_tests = 0
+        stage_vulns = 0
+
+        def _on_stage(status_data: dict):
+            nonlocal stage_tests, stage_vulns
+            sp = float(status_data.get("progress") or 0.0)
+            rec["progress"] = round(min(base_pct + (sp / 100.0) * span_pct, base_pct + span_pct), 1)
+            task = status_data.get("current_task")
+            if task:
+                rec["current_task"] = task
+            stage_tests = int(status_data.get("tests_run") or status_data.get("results_count") or stage_tests)
+            stage_vulns = int(status_data.get("vulnerabilities_found") or stage_vulns)
+            prev_tests = sum(
+                len((v.get("results") or {}).get("results") or [])
+                for v in rec["service_results"].values()
+            )
+            prev_vulns = sum(
+                sum(1 for r in ((v.get("results") or {}).get("results") or []) if r.get("status") in ("vulnerable", "failed"))
+                for v in rec["service_results"].values()
+            )
+            rec["live_stats"] = {
+                "tests_run": prev_tests + stage_tests,
+                "vulns_found": prev_vulns + stage_vulns,
+            }
+            live_events = rec.setdefault("live_events", [])
+            for evt in status_data.get("events") or []:
+                if evt not in seen_events:
+                    seen_events.add(evt)
+                    live_events.append(evt)
+            if len(live_events) > 80:
+                del live_events[:-80]
+
+        return _on_stage
+
     try:
         #--- Stage 1: Scanner ---
         rec["current_stage"] = "scanner"
-        rec["progress"] = 5.0
+        rec["current_task"] = "Starting scanner"
+        rec["progress"] = 1.0
         logger.info(f"[{orchestration_id}] Stage 1/3 — Scanner")
 
         scanner_result = await _run_service(
             "scanner", request.config, headers,
             extra_body={},
+            on_status=_make_stage_cb(0.0, 33.0, "scanner"),
         )
         rec["service_results"]["scanner"] = scanner_result
         rec["progress"] = 33.0
         await _persist_progress(orchestration_id, rec)
 
-        # Hard stop — if scanner failed, there is nothing meaningful for
-        # simulator or validator to work with.
+        # CRITICAL: Hard stop if scanner failed so simulator/validator do not run blind.
         if scanner_result.get("status") == "failed":
             scanner_error = (
                 scanner_result.get("results", {}).get("error")
@@ -341,12 +381,14 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
 
         #--- Stage 2: Simulator ---
         rec["current_stage"] = "simulator"
+        rec["current_task"] = "Starting simulator"
         logger.info(f"[{orchestration_id}] Stage 2/3 — Simulator")
 
         scenarios = _findings_to_scenarios(scanner_findings)
         simulator_result = await _run_service(
             "simulator", request.config, headers,
             extra_body={"attack_scenarios": scenarios},
+            on_status=_make_stage_cb(33.0, 33.0, "simulator"),
         )
         rec["service_results"]["simulator"] = simulator_result
         rec["progress"] = 66.0
@@ -355,14 +397,17 @@ async def execute_pipeline(orchestration_id: str, request: OrchestrationRequest)
 
         #--- Stage 3: Validator ---
         rec["current_stage"] = "validator"
+        rec["current_task"] = "Starting validator"
         logger.info(f"[{orchestration_id}] Stage 3/3 — Validator")
 
         validator_result = await _run_service(
             "validator", request.config, headers,
             extra_body={},
+            on_status=_make_stage_cb(66.0, 34.0, "validator"),
         )
         rec["service_results"]["validator"] = validator_result
         rec["progress"] = 100.0
+        rec["current_task"] = "Completed"
         logger.info(f"[{orchestration_id}] Validator done")
 
         #--- Finalise ---
@@ -427,11 +472,8 @@ async def _run_service(
     config: ScanConfig,
     headers: dict,
     extra_body: dict,
+    on_status=None,
 ) -> dict:
-    """
-    POST to a downstream service, poll until done, fetch and return results.
-    Results are already persisted to DB by the service itself.
-    """
     url = SERVICES[service_name]
     endpoint_map = {"scanner": "/scan", "validator": "/validate", "simulator": "/simulate"}
     id_key_map  = {"scanner": "scan_id", "validator": "validation_id", "simulator": "simulation_id"}
@@ -455,6 +497,8 @@ async def _run_service(
                 raise RuntimeError(f"Status check failed for {service_name}: {sr.status_code}")
 
             data = sr.json()
+            if on_status:
+                on_status(data)
             if data["status"] in ("completed", "failed", "cancelled"):
                 rr = await client.get(f"{url}/{resource}/{job_id}/results", timeout=10.0)
                 return {
@@ -463,7 +507,7 @@ async def _run_service(
                     "results": rr.json() if rr.status_code == 200 else {},
                 }
 
-            await asyncio.sleep(3)
+            await asyncio.sleep(1.5)
 
 
 def _extract_vulnerabilities(scanner_result: dict) -> list:

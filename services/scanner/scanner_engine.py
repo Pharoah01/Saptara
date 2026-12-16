@@ -9,7 +9,7 @@ import socket
 import time
 import uuid
 import datetime
-from typing import List, Tuple, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import sys
@@ -33,26 +33,73 @@ class ScannerEngine:
         self.payload_db = PayloadDatabase()
         self.real_tools = RealToolSuite()
 
-    async def execute_scan(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+    async def execute_scan(
+        self,
+        config: ScanConfig,
+        scan_id: str,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> List[TestResult]:
         logger.info(f"Starting scan {scan_id} for {config.target_url} (mode={config.scan_mode.value})")
+
+        state = {
+            "completed": 0,
+            "total": max(1, len(config.test_categories) + (1 if config.scan_mode != ScanMode.PAYLOADS_ONLY else 0)),
+            "tests_run": 0,
+            "vulns_found": 0,
+        }
+
+        def _emit(task_label: str, batch: Optional[List[TestResult]] = None, done_step: bool = False):
+            if batch is not None:
+                state["tests_run"] += len(batch)
+                state["vulns_found"] += sum(1 for r in batch if r.is_security_issue())
+                if done_step:
+                    state["completed"] += 1
+            if progress_callback:
+                pct = min(95.0, (state["completed"] / state["total"]) * 95.0)
+                msg = None
+                if batch is not None:
+                    issues = sum(1 for r in batch if r.is_security_issue())
+                    msg = f"[scanner] {task_label}: {len(batch)} check(s), {issues} issue(s)"
+                else:
+                    msg = f"[scanner] Running {task_label}..."
+                progress_callback({
+                    "current_task": task_label,
+                    "progress": round(pct, 1),
+                    "tests_run": state["tests_run"],
+                    "vulns_found": state["vulns_found"],
+                    "event": msg,
+                })
+
+        def _on_tool_event(label: str, batch: Optional[List[TestResult]]):
+            _emit(label, batch=batch, done_step=False)
 
         async def _run_category(category: TestCategory):
             if not config.is_category_enabled(category):
                 return []
-            logger.info(f"Testing category: {category}")
+            cat_name = category.value
+            _emit(cat_name, batch=None)
             try:
-                return await self._test_category(category, config, scan_id)
+                out = await self._test_category(category, config, scan_id)
             except Exception as e:
                 logger.error(f"Category {category} failed: {e}")
-                return []
+                out = []
+            _emit(cat_name, batch=out, done_step=True)
+            return out
 
         if config.scan_mode == ScanMode.TOOLS_ONLY:
-            results = enrich_results(await self.real_tools.run_for_config(config, scan_id))
+            _emit("real tools & threat-intel APIs")
+            results = enrich_results(await self.real_tools.run_for_config(config, scan_id, on_event=_on_tool_event))
+            state["completed"] = state["total"]
             logger.info(f"Scan {scan_id} (tools_only) completed — {len(results)} results")
             return results
 
         if config.scan_mode == ScanMode.HYBRID:
-            tool_task = self.real_tools.run_for_config(config, scan_id)
+            async def _run_tools_step():
+                out = await self.real_tools.run_for_config(config, scan_id, on_event=_on_tool_event)
+                state["completed"] += 1
+                return out
+
+            tool_task = _run_tools_step()
             builtin_tasks = [_run_category(c) for c in config.test_categories]
             gathered = await asyncio.gather(tool_task, *builtin_tasks)
             tool_results = gathered[0] or []

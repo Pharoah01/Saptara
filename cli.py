@@ -395,6 +395,19 @@ def status(ctx, orchestration_id, watch):
         console.print(f"  Status       : {STATUS_ICONS.get(st, st)}  [bold]{st.upper()}[/bold]")
         console.print(f"  Progress     : {bar}  {prog:.1f}%")
         console.print(f"  Stage        : [cyan]{stage}[/cyan]")
+        if d.get("current_task"):
+            console.print(f"  Active Task  : [dim]{d['current_task']}[/dim]")
+        live_stats = d.get("live_stats") or {}
+        if live_stats:
+            console.print(
+                f"  Live Stats   : {live_stats.get('tests_run', 0)} checks · "
+                f"[red]{live_stats.get('vulns_found', 0)} issues[/red]"
+            )
+        live_events = d.get("live_events") or []
+        if live_events:
+            console.print("  Recent Background Activity:")
+            for evt in live_events[-8:]:
+                console.print(f"    [dim]• {evt}[/dim]")
 
         if d.get("started_at"):
             console.print(f"  Started      : {d['started_at']}")
@@ -633,6 +646,7 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
 
     stage_order = ["scanner", "simulator", "validator"]
     stage_done: Dict[str, bool] = {s: False for s in stage_order}
+    seen_events: set = set()
 
     with Progress(
         SpinnerColumn(),
@@ -654,16 +668,28 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
                     st = d.get("status", "")
                     prog = d.get("progress", 0)
                     stage = d.get("current_stage", "")
+                    cur_task = d.get("current_task") or ""
+                    stats = d.get("live_stats") or {}
+                    t_run = stats.get("tests_run", 0)
+                    v_found = stats.get("vulns_found", 0)
+
+                    for evt in d.get("live_events") or []:
+                        if evt not in seen_events:
+                            seen_events.add(evt)
+                            progress.console.print(f"  [dim]▸ {evt}[/dim]")
 
                     stage_label = {
-                        "scanner":   "[cyan]Stage 1/3  Scanner[/cyan]",
-                        "simulator": "[yellow]Stage 2/3  Simulator[/yellow]",
-                        "validator": "[green]Stage 3/3  Validator[/green]",
+                        "scanner":   "[cyan]Stage 1/3 Scanner[/cyan]",
+                        "simulator": "[yellow]Stage 2/3 Simulator[/yellow]",
+                        "validator": "[green]Stage 3/3 Validator[/green]",
                         "done":      "[green]Finalising[/green]",
                     }.get(stage, stage)
 
-                    progress.update(task, completed=prog,
-                                    description=stage_label or "Running...")
+                    desc = stage_label or "Running..."
+                    if cur_task and st == "running":
+                        desc = f"{desc} · [dim]{cur_task}[/dim] ({t_run} checks, {v_found} issues)"
+
+                    progress.update(task, completed=prog, description=desc)
 
                     svc_results = d.get("service_results", {})
                     for svc in stage_order:
@@ -684,7 +710,7 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
                         break
             except Exception:
                 break
-            time.sleep(2)
+            time.sleep(1.5)
 
     try:
         resp = httpx.get(f"{url}/orchestration/{oid}/results",

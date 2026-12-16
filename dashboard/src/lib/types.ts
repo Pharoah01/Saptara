@@ -115,6 +115,9 @@ export interface Orchestration {
   status: ScanStatus;
   progress: number;
   current_stage: string;
+  current_task?: string;
+  live_stats?: { tests_run: number; vulns_found: number };
+  live_events?: string[];
   service_results: Record<string, ServiceResult>;
   vapt_summary?: VaptSummary;
   advisory_program?: AdvisoryProgram;

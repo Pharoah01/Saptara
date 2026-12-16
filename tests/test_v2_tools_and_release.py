@@ -329,10 +329,12 @@ class TestScannerToolsOnlyMode:
             test_categories=[TestCategory.SQL_INJECTION],
             scan_mode=ScanMode.TOOLS_ONLY,
         )
+        events = []
         with patch.object(engine.real_tools, "run_for_config", AsyncMock(return_value=[fake_result])) as mock_tools, \
              patch.object(engine, "_test_category", AsyncMock()) as mock_builtin:
-            results = asyncio.run(engine.execute_scan(cfg, "scan-tools-only"))
+            results = asyncio.run(engine.execute_scan(cfg, "scan-tools-only", progress_callback=events.append))
 
         mock_tools.assert_awaited_once()
         mock_builtin.assert_not_called()
         assert results == [fake_result]
+        assert any("Running" in (e.get("event") or "") for e in events)

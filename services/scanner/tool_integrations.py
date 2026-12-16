@@ -7,7 +7,7 @@ import re
 import tempfile
 import uuid
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -819,75 +819,92 @@ class RealToolSuite:
 
         return results, discovered_urls
 
-    async def run_for_config(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+    async def run_for_config(
+        self,
+        config: ScanConfig,
+        scan_id: str,
+        on_event: Optional[Callable[[str, Optional[List[TestResult]]], None]] = None,
+    ) -> List[TestResult]:
         categories = set(config.test_categories)
         parsed_url = urlparse(config.target_url)
         hostname = parsed_url.hostname or ""
         port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
 
+        if on_event:
+            on_event("Attack surface & OpenAPI discovery", None)
         recon_results, discovered_urls = await self._discover_attack_surface(config, scan_id)
-        tasks = []
+        if on_event:
+            on_event("Attack surface & OpenAPI discovery", recon_results)
+
+        named_tasks: List[Tuple[str, Any]] = []
 
         if self._tool_allowed("subfinder", config) and hostname and not re.match(r"^\d+\.\d+\.\d+\.\d+$", hostname):
-            tasks.append(self._run_subfinder(config, hostname, scan_id))
+            named_tasks.append(("subfinder", self._run_subfinder(config, hostname, scan_id)))
 
         if self._tool_allowed("wafw00f", config) and (
             TestCategory.BOT_DETECTION in categories or TestCategory.RATE_LIMITING in categories
         ):
-            tasks.append(self._run_wafw00f(config, scan_id))
+            named_tasks.append(("wafw00f", self._run_wafw00f(config, scan_id)))
 
         if self._tool_allowed("whatweb", config) and (
             TestCategory.INFORMATION_DISCLOSURE in categories or TestCategory.SUPPLY_CHAIN in categories
         ):
-            tasks.append(self._run_whatweb_and_osv(config, scan_id))
+            named_tasks.append(("whatweb+osv_api", self._run_whatweb_and_osv(config, scan_id)))
 
         if self._tool_allowed("sslyze", config) and parsed_url.scheme == "https" and TestCategory.SSL_TLS_SECURITY in categories:
-            tasks.append(self._run_sslyze(config, hostname, port, scan_id))
+            named_tasks.append(("sslyze", self._run_sslyze(config, hostname, port, scan_id)))
 
         if self._tool_allowed("nuclei", config):
-            tasks.append(self._run_nuclei(config, categories, scan_id))
+            named_tasks.append(("nuclei", self._run_nuclei(config, categories, scan_id)))
 
         if (self._tool_allowed("sqlmap_api", config) or self._tool_allowed("sqlmap", config)) and TestCategory.SQL_INJECTION in categories:
-            tasks.append(self._run_sqlmap(config, discovered_urls[0], scan_id))
+            named_tasks.append(("sqlmap", self._run_sqlmap(config, discovered_urls[0], scan_id)))
 
         if self._tool_allowed("wapiti", config) and (
             TestCategory.XSS in categories
             or TestCategory.SQL_INJECTION in categories
             or TestCategory.COMMAND_INJECTION in categories
         ):
-            tasks.append(self._run_wapiti(config, scan_id))
+            named_tasks.append(("wapiti", self._run_wapiti(config, scan_id)))
 
         if self._tool_allowed("nikto", config) and (
             TestCategory.SECURITY_HEADERS in categories
             or TestCategory.INFORMATION_DISCLOSURE in categories
             or TestCategory.ERROR_HANDLING in categories
         ):
-            tasks.append(self._run_nikto(config, scan_id))
+            named_tasks.append(("nikto", self._run_nikto(config, scan_id)))
 
         if self._tool_allowed("ffuf", config) and (
             TestCategory.API_ENUMERATION in categories or TestCategory.BROKEN_ACCESS_CONTROL in categories
         ):
-            tasks.append(self._run_ffuf(config, scan_id))
+            named_tasks.append(("ffuf", self._run_ffuf(config, scan_id)))
 
         if self._tool_allowed("nmap", config) and hostname and (
             TestCategory.API_ENUMERATION in categories or TestCategory.SSL_TLS_SECURITY in categories
         ):
-            tasks.append(self._run_nmap(config, hostname, port, scan_id))
+            named_tasks.append(("nmap", self._run_nmap(config, hostname, port, scan_id)))
 
         if self._tool_allowed("dns_security", config) and hostname:
-            tasks.append(self._run_dns_checks(config, hostname, scan_id))
+            named_tasks.append(("dns_security", self._run_dns_checks(config, hostname, scan_id)))
 
         if self._tool_allowed("crtsh_api", config) and parsed_url.scheme == "https" and hostname and TestCategory.SSL_TLS_SECURITY in categories:
-            tasks.append(self._run_crtsh(config, hostname, scan_id))
+            named_tasks.append(("crtsh_api", self._run_crtsh(config, hostname, scan_id)))
 
         combined: List[TestResult] = list(recon_results)
-        if tasks:
-            batches = await asyncio.gather(*tasks, return_exceptions=True)
+        if named_tasks:
+            async def _wrapped(tname: str, coro):
+                try:
+                    out = await coro
+                except Exception as exc:
+                    logger.warning(f"Real tool task {tname} error: {exc}")
+                    out = []
+                if on_event:
+                    on_event(f"tool:{tname}", out or [])
+                return out or []
+
+            batches = await asyncio.gather(*[_wrapped(n, c) for n, c in named_tasks])
             for batch in batches:
-                if isinstance(batch, Exception):
-                    logger.warning(f"Real tool task error: {batch}")
-                elif batch:
-                    combined.extend(batch)
+                combined.extend(batch)
 
         return enrich_results(combined)
 

@@ -124,6 +124,9 @@ async def start_scan(scan_request: ScanRequest, background_tasks: BackgroundTask
         "config": scan_request.config.dict(),
         "status": "running",
         "progress": 0.0,
+        "current_task": "Initializing scanner",
+        "tests_run": 0,
+        "events": ["[scanner] Scan queued"],
         "results": [],
         "vulnerabilities_found": 0,
         "started_at": now,
@@ -150,6 +153,9 @@ async def get_scan_status(scan_id: str):
         "scan_id": scan_id,
         "status": rec["status"],
         "progress": rec["progress"],
+        "current_task": rec.get("current_task", ""),
+        "tests_run": rec.get("tests_run", len(rec["results"])),
+        "events": rec.get("events", []),
         "results_count": len(rec["results"]),
         "vulnerabilities_found": rec["vulnerabilities_found"],
         "started_at": rec["started_at"],
@@ -196,8 +202,21 @@ async def list_scans():
 async def execute_scan(scan_id: str, config: ScanConfig):
     rec = scan_cache[scan_id]
     start = time.time()
+
+    def _on_progress(update_data: Dict[str, Any]):
+        rec["progress"] = update_data.get("progress", rec["progress"])
+        rec["current_task"] = update_data.get("current_task", rec.get("current_task", ""))
+        rec["tests_run"] = update_data.get("tests_run", rec.get("tests_run", 0))
+        rec["vulnerabilities_found"] = update_data.get("vulns_found", rec.get("vulnerabilities_found", 0))
+        evt = update_data.get("event")
+        if evt:
+            events = rec.setdefault("events", [])
+            events.append(evt)
+            if len(events) > 50:
+                del events[:-50]
+
     try:
-        results = await scanner_engine.execute_scan(config, scan_id)
+        results = await scanner_engine.execute_scan(config, scan_id, progress_callback=_on_progress)
 
         # Persist to DB
         async with AsyncSessionLocal() as session:
