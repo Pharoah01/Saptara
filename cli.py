@@ -7,6 +7,7 @@ Assessment Framework Using Microservices Architecture
 
 import os
 import re
+import shutil
 import sys
 import click
 import httpx
@@ -28,7 +29,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-console = Console()
+# CRITICAL: Cap Rich console width to avoid 200+ col edge-to-edge stretched boxes on wide terminals.
+UI_WIDTH = max(72, min(shutil.get_terminal_size((96, 30)).columns, 96))
+console = Console(width=UI_WIDTH)
 
 DEFAULT_ORCHESTRATOR_URL = os.getenv("ORCHESTRATOR_URL", "http://localhost:8000")
 DEFAULT_API_KEY = os.getenv("API_KEYS", "").split(",")[0].strip()
@@ -343,7 +346,7 @@ def scan(ctx, target, intensity, mode, tools, sqlmap_api_url, categories, wait):
         console.print(f"  Job ID     : [bold]{oid}[/bold]\n")
 
         if wait:
-            _wait_for_completion(url, oid, headers)
+            _wait_for_completion(url, oid, headers, verbose=ctx.obj.get("verbose", False))
         else:
             console.print(Rule())
             console.print("  [dim]Track progress:[/dim]")
@@ -500,7 +503,7 @@ def results(ctx, orchestration_id, format, save):
         if format == "json":
             console.print(JSON(json.dumps(data, indent=2, default=str)))
         else:
-            _display_results_table(data)
+            _display_results_table(data, verbose=ctx.obj.get("verbose", False))
 
         path = save or _save_results(data)
         if save:
@@ -559,6 +562,7 @@ def _display_advisory_program(adv_prog: Dict[str, Any]):
         console.print(Panel(
             "\n".join(lines),
             title=f"[{adv.get('priority')} · {adv.get('sla')}] {adv.get('title')} ({adv.get('occurrences')}x)",
+            title_align="left",
             border_style="red" if adv.get("priority") == "P0" else "yellow" if adv.get("priority") == "P1" else "blue",
             padding=(0, 1),
         ))
@@ -641,7 +645,7 @@ def list_scans(ctx):
 
 #--- _wait_for_completion ---
 
-def _wait_for_completion(url: str, oid: str, headers: dict):
+def _wait_for_completion(url: str, oid: str, headers: dict, verbose: bool = False):
     console.print(Rule("[bold]Pipeline Execution[/bold]"))
 
     stage_order = ["scanner", "simulator", "validator"]
@@ -718,7 +722,7 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
         if resp.status_code != 200:
             return
         data = resp.json()
-        _display_results_table(data)
+        _display_results_table(data, verbose=verbose)
         path = _save_results(data)
         console.print(f"\n  [green][+] All results saved → {path}[/green]")
         console.print(f"  [dim]Job ID : {oid}[/dim]")
@@ -729,7 +733,45 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
 
 #--- _display_results_table ---
 
-def _display_results_table(data: Dict[str, Any]):
+def _group_findings(items: list, verbose: bool) -> list:
+    if verbose or len(items) <= 10:
+        return [(r, 1, [r.get("payload")] if r.get("payload") else [], [r.get("target_url")] if r.get("target_url") else []) for r in items]
+
+    grouped: Dict[tuple, Dict[str, Any]] = {}
+    order = []
+    for r in items:
+        st = r.get("status", "")
+        cat = r.get("category", "")
+        sev = r.get("vulnerability_level") or ""
+        code = r.get("response_code")
+        rec = r.get("recommendations") or ""
+        if st == "error":
+            det_head = (r.get("details") or "").split(":")[-1].strip()[:60]
+            key = (st, cat, sev, code, det_head)
+        else:
+            key = (st, cat, sev, code, r.get("target_url") or "", rec)
+
+        if key not in grouped:
+            grouped[key] = {
+                "rep": r,
+                "count": 0,
+                "payloads": [],
+                "targets": [],
+            }
+            order.append(key)
+        entry = grouped[key]
+        entry["count"] += 1
+        p = r.get("payload")
+        if p and p not in entry["payloads"] and len(entry["payloads"]) < 4:
+            entry["payloads"].append(p)
+        t = r.get("target_url")
+        if t and t not in entry["targets"] and len(entry["targets"]) < 3:
+            entry["targets"].append(t)
+
+    return [(grouped[k]["rep"], grouped[k]["count"], grouped[k]["payloads"], grouped[k]["targets"]) for k in order]
+
+
+def _display_results_table(data: Dict[str, Any], verbose: bool = False):
     total_tests = 0
     total_vulns = 0
     total_failed = 0
@@ -792,11 +834,13 @@ def _display_results_table(data: Dict[str, Any]):
 
         console.print(cat_table)
 
-        # CRITICAL: Render full exact behavior and evidence proof rather than truncated severity rows.
+        # CRITICAL: Render exact behavior and evidence proof cleanly inside capped CLI width.
         attention = [r for r in results if r.get("status") in ("vulnerable", "failed", "error")]
         if attention:
-            console.print(f"  [bold]Exact Findings & Proof ({len(attention)}):[/bold]")
-            for idx, r in enumerate(attention, 1):
+            grouped = _group_findings(attention, verbose=verbose)
+            hdr_note = f"{len(attention)} findings" if len(grouped) == len(attention) else f"{len(attention)} findings, {len(grouped)} unique groups — pass -v for all"
+            console.print(f"  [bold]Exact Findings & Proof ({hdr_note}):[/bold]")
+            for idx, (r, count, payloads, targets) in enumerate(grouped, 1):
                 st = r.get("status", "")
                 sev = r.get("vulnerability_level") or ""
                 meta = r.get("metadata") or {}
@@ -808,32 +852,42 @@ def _display_results_table(data: Dict[str, Any]):
                 code = r.get("response_code")
                 rt = r.get("response_time")
                 req_line = f"{r.get('method', 'GET')} {r.get('target_url', '')}"
+                if len(targets) > 1:
+                    req_line += f" (+{len(targets) - 1} more)"
                 if code is not None:
-                    req_line += f"  →  HTTP {code}"
-                if rt is not None:
+                    req_line += f" → HTTP {code}"
+                if rt is not None and count == 1:
                     req_line += f" ({rt:.2f}s)"
 
                 body_lines = [
-                    f"[bold]What Happened :[/bold] {r.get('details') or '—'}",
-                    f"[bold]Request/Target:[/bold] [cyan]{req_line}[/cyan]",
-                    f"[bold]Tool / Std    :[/bold] {tool} | {owasp or r.get('category', '')} | {cwe}"
+                    f"[bold]What   :[/bold] {r.get('details') or '—'}",
+                    f"[bold]Target :[/bold] [cyan]{req_line}[/cyan]",
+                    f"[bold]Std    :[/bold] {tool} | {owasp or r.get('category', '')} | {cwe}"
                     + (f" | CVSS {cvss}" if cvss else ""),
                 ]
-                if r.get("payload"):
-                    body_lines.append(f"[bold]Probe/Payload :[/bold] [yellow]{r.get('payload')}[/yellow]")
+                if payloads:
+                    p_str = ", ".join(str(x) for x in payloads)
+                    if count > len(payloads):
+                        p_str += f", ... ({count} total)"
+                    body_lines.append(f"[bold]Probe  :[/bold] [yellow]{p_str}[/yellow]")
                 proof_items = {
                     k: v for k, v in ev.items()
                     if v is not None and k not in ("tool", "http_method", "target_url", "response_code", "response_time_s", "probe_input")
                 }
                 if proof_items:
-                    body_lines.append(f"[bold]Proof/Evidence:[/bold] {json.dumps(proof_items, default=str)}")
+                    proof_json = json.dumps(proof_items, default=str)
+                    if not verbose and len(proof_json) > 180:
+                        proof_json = proof_json[:177] + "..."
+                    body_lines.append(f"[bold]Proof  :[/bold] {proof_json}")
                 if r.get("recommendations"):
-                    body_lines.append(f"[bold]Remediation   :[/bold] [green]{r.get('recommendations')}[/green]")
+                    body_lines.append(f"[bold]Fix    :[/bold] [green]{r.get('recommendations')}[/green]")
 
                 header_sev = SEVERITY_COLORS.get(sev, SEVERITY_COLORS[""]).strip()
+                count_badge = f" ×{count}" if count > 1 else ""
                 console.print(Panel(
                     "\n".join(body_lines),
-                    title=f"#{idx} {STATUS_ICONS.get(st, st)} [{header_sev}] {r.get('test_name', '')}",
+                    title=f"#{idx} {STATUS_ICONS.get(st, st)} [{header_sev}] {r.get('test_name', '')}{count_badge}",
+                    title_align="left",
                     border_style="red" if st == "vulnerable" else "yellow",
                     padding=(0, 1),
                 ))
