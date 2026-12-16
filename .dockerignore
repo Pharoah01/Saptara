@@ -1,0 +1,12 @@
+.git
+.venv
+env
+venv
+__pycache__
+*.pyc
+.pytest_cache
+htmlcov
+results
+dashboard/node_modules
+dashboard/.next
+VAPT_IMPLEMENTATION_GUIDE.md
