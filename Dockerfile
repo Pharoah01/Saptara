@@ -22,8 +22,8 @@ COPY shared/ ./shared/
 COPY services/ ./services/
 
 # Create non-root user
-RUN useradd --create-home --shell /bin/bash security-user
-USER security-user
+RUN useradd --create-home --shell /bin/bash app-user
+USER app-user
 
 # Default command (will be overridden in service-specific Dockerfiles)
 CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

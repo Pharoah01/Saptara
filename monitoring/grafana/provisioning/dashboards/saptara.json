@@ -7,14 +7,14 @@
   "id": null,
   "links": [],
   "refresh": "30s",
-  "schemaVersion": 38,
-  "tags": ["saptara", "security"],
+  "schemaVersion": 39,
+  "tags": ["saptara", "v2.0.0", "vapt", "security"],
   "time": { "from": "now-6h", "to": "now" },
   "timepicker": {},
   "timezone": "Asia/Kolkata",
-  "title": "SAPTARA — Security Assessment Overview",
+  "title": "SAPTARA v2.0.0 — Security & Cluster Overview",
   "uid": "saptara-overview",
-  "version": 1,
+  "version": 2,
   "templating": { "list": [] },
   "panels": [
 
@@ -68,7 +68,10 @@
         { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"simulator\"}", "legendFormat": "Simulator", "refId": "C" },
         { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"validator\"}", "legendFormat": "Validator", "refId": "D" },
         { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"redis\"}", "legendFormat": "Redis", "refId": "E" },
-        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"postgres\"}", "legendFormat": "Postgres", "refId": "F" }
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"postgres\"}", "legendFormat": "Postgres", "refId": "F" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"loki\"}", "legendFormat": "Loki", "refId": "G" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"promtail\"}", "legendFormat": "Promtail", "refId": "H" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "up{job=\"grafana\"}", "legendFormat": "Grafana", "refId": "I" }
       ]
     },
 
@@ -97,7 +100,8 @@
         { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "increase(saptara_tests_total{status=\"passed\"}[5m])", "legendFormat": "Passed", "refId": "A" },
         { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "increase(saptara_tests_total{status=\"failed\"}[5m])", "legendFormat": "Failed", "refId": "B" },
         { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "increase(saptara_tests_total{status=\"vulnerable\"}[5m])", "legendFormat": "Vulnerable", "refId": "C" },
-        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "increase(saptara_tests_total{status=\"blocked\"}[5m])", "legendFormat": "Blocked", "refId": "D" }
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "increase(saptara_tests_total{status=\"blocked\"}[5m])", "legendFormat": "Blocked", "refId": "D" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "increase(saptara_tests_total{status=\"error\"}[5m])", "legendFormat": "Error", "refId": "E" }
       ]
     },
 
@@ -257,15 +261,15 @@
       "gridPos": { "h": 10, "w": 24, "x": 0, "y": 59 }, "id": 40,
       "options": { "dedupStrategy": "none", "enableLogDetails": true, "prettifyLogMessage": false, "showCommonLabels": false, "showLabels": false, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": true },
       "title": "All Service Logs", "type": "logs",
-      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "{service=~\"orchestrator|scanner|simulator|validator\"}", "legendFormat": "", "refId": "A" }]
+      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "{service=~\"orchestrator|scanner|simulator|validator|dashboard\"}", "legendFormat": "", "refId": "A" }]
     },
 
     {
       "datasource": { "type": "loki", "uid": "loki" },
       "gridPos": { "h": 10, "w": 12, "x": 0, "y": 69 }, "id": 41,
       "options": { "dedupStrategy": "none", "enableLogDetails": true, "prettifyLogMessage": false, "showCommonLabels": false, "showLabels": false, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": true },
-      "title": "ERROR Logs", "type": "logs",
-      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "{service=~\"orchestrator|scanner|simulator|validator\"} |= \"ERROR\"", "legendFormat": "", "refId": "A" }]
+      "title": "ERROR & CRITICAL Logs", "type": "logs",
+      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "{service=~\"orchestrator|scanner|simulator|validator|dashboard\"} |~ \"(ERROR|CRITICAL|FATAL)\"", "legendFormat": "", "refId": "A" }]
     },
 
     {
@@ -274,7 +278,7 @@
       "gridPos": { "h": 10, "w": 12, "x": 12, "y": 69 }, "id": 42,
       "options": { "tooltip": { "mode": "multi" }, "legend": { "displayMode": "list", "placement": "bottom" } },
       "title": "Log Rate by Service", "type": "timeseries",
-      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "sum by(service) (rate({service=~\"orchestrator|scanner|simulator|validator\"}[1m]))", "legendFormat": "{{service}}", "refId": "A" }]
+      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "sum by(service) (rate({service=~\"orchestrator|scanner|simulator|validator|dashboard\"}[1m]))", "legendFormat": "{{service}}", "refId": "A" }]
     }
 
   ]

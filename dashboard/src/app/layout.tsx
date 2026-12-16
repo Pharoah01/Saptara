@@ -1,7 +1,10 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import './globals.css';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Providers } from './providers';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: 'SAPTARA v2.0.0 · VAPT Security Console',
@@ -9,6 +12,7 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  headers().get('x-nonce');
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="flex min-h-screen bg-[var(--color-bg)]">

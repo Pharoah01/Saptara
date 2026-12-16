@@ -22,7 +22,35 @@ function edgeRateAllow(key: string, maxRequests: number, windowMs = 60_000): boo
   return true;
 }
 
-function attachNoStore(res: NextResponse): NextResponse {
+function generateNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function buildCsp(nonce: string): string {
+  const scriptSrc =
+    process.env.NODE_ENV === 'development'
+      ? `script-src 'self' 'nonce-${nonce}' 'unsafe-eval'`
+      : `script-src 'self' 'nonce-${nonce}'`;
+  return [
+    "default-src 'self'",
+    scriptSrc,
+    `style-src 'self' 'nonce-${nonce}'`,
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+}
+
+function attachSecurityHeaders(res: NextResponse, csp: string): NextResponse {
+  res.headers.set('Content-Security-Policy', csp);
   res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.headers.set('Pragma', 'no-cache');
   res.headers.set('X-Content-Type-Options', 'nosniff');
@@ -64,32 +92,43 @@ async function verifySessionToken(secret: string, token: string): Promise<boolea
 
 export async function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
+  const nonce = generateNonce();
+  const csp = buildCsp(nonce);
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.set('x-nonce', nonce);
+  requestHeaders.set('Content-Security-Policy', csp);
 
   if (pathname !== '/api/health' && pathname !== '/robots.txt') {
     const ua = (req.headers.get('user-agent') || '').trim();
     if (!ua || ua === '-' || BLOCKED_BOT_RE.test(ua)) {
-      return attachNoStore(
+      return attachSecurityHeaders(
         NextResponse.json(
           { error: 'Access denied: automated scanner or bot traffic blocked' },
           { status: 403 }
-        )
+        ),
+        csp
       );
     }
 
-    let decoded = pathname + search;
+    let decodedPath = pathname;
+    let decodedSearch = search;
     try {
-      decoded = decodeURIComponent(decoded);
+      decodedPath = decodeURIComponent(pathname);
+      decodedSearch = decodeURIComponent(search.replace(/\+/g, ' '));
     } catch {
-      return attachNoStore(
-        NextResponse.json({ error: 'Access denied: malformed URL encoding' }, { status: 400 })
+      return attachSecurityHeaders(
+        NextResponse.json({ error: 'Access denied: malformed URL encoding' }, { status: 400 }),
+        csp
       );
     }
-    if (ATTACK_SIG_RE.test(decoded)) {
-      return attachNoStore(
+    const queryValues = Array.from(req.nextUrl.searchParams.values()).join(' ');
+    if (ATTACK_SIG_RE.test(`${decodedPath}${decodedSearch} ${queryValues}`)) {
+      return attachSecurityHeaders(
         NextResponse.json(
           { error: 'Access denied: security violation detected' },
           { status: 403 }
-        )
+        ),
+        csp
       );
     }
   }
@@ -97,8 +136,9 @@ export async function middleware(req: NextRequest) {
   if (pathname.startsWith('/api/auth/')) {
     const clientIp = req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'local';
     if (req.method === 'POST' && !edgeRateAllow(`edge-auth:${clientIp}`, 10)) {
-      return attachNoStore(
-        NextResponse.json({ error: 'Too many authentication requests (rate limit exceeded)' }, { status: 429 })
+      return attachSecurityHeaders(
+        NextResponse.json({ error: 'Too many authentication requests (rate limit exceeded)' }, { status: 429 }),
+        csp
       );
     }
   }
@@ -112,13 +152,15 @@ export async function middleware(req: NextRequest) {
     if (origin && host) {
       try {
         if (new URL(origin).host !== host) {
-          return attachNoStore(
-            NextResponse.json({ error: 'CSRF forbidden: cross-origin mutation rejected' }, { status: 403 })
+          return attachSecurityHeaders(
+            NextResponse.json({ error: 'CSRF forbidden: cross-origin mutation rejected' }, { status: 403 }),
+            csp
           );
         }
       } catch {
-        return attachNoStore(
-          NextResponse.json({ error: 'CSRF forbidden: invalid Origin header' }, { status: 403 })
+        return attachSecurityHeaders(
+          NextResponse.json({ error: 'CSRF forbidden: invalid Origin header' }, { status: 403 }),
+          csp
         );
       }
     } else if (!pathname.startsWith('/api/auth/login') && !csrfToken && !apiKey) {
@@ -131,8 +173,9 @@ export async function middleware(req: NextRequest) {
         }
       }
       if (!validReferer) {
-        return attachNoStore(
-          NextResponse.json({ error: 'CSRF forbidden: missing CSRF token or Origin' }, { status: 403 })
+        return attachSecurityHeaders(
+          NextResponse.json({ error: 'CSRF forbidden: missing CSRF token or Origin' }, { status: 403 }),
+          csp
         );
       }
     }
@@ -145,15 +188,22 @@ export async function middleware(req: NextRequest) {
     const valid = cookieVal ? await verifySessionToken(secret, cookieVal) : false;
     if (!valid) {
       if (pathname.startsWith('/api/')) {
-        return attachNoStore(NextResponse.json({ error: 'Authentication required' }, { status: 401 }));
+        return attachSecurityHeaders(NextResponse.json({ error: 'Authentication required' }, { status: 401 }), csp);
       }
       const loginUrl = req.nextUrl.clone();
       loginUrl.pathname = '/login';
-      return NextResponse.redirect(loginUrl);
+      return attachSecurityHeaders(NextResponse.redirect(loginUrl), csp);
     }
   }
 
-  return attachNoStore(NextResponse.next());
+  return attachSecurityHeaders(
+    NextResponse.next({
+      request: {
+        headers: requestHeaders,
+      },
+    }),
+    csp
+  );
 }
 
 export const config = {

@@ -1,11 +1,11 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { getTools, startScan } from '@/lib/api';
 import { ALL_CATEGORIES, CATEGORY_LABELS, CATEGORY_OWASP, Intensity, ScanMode } from '@/lib/types';
-import { ChevronDown, ChevronUp, Crosshair, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Crosshair, SlidersHorizontal } from 'lucide-react';
 
 const PRESETS: Record<string, string[]> = {
   'Full VAPT (32)': [...ALL_CATEGORIES],
@@ -42,8 +42,27 @@ function NewScanForm() {
   const [excludedEndpoints, setExcludedEndpoints] = useState('');
   const [timeout, setTimeoutVal] = useState(10);
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
+  const [catQuery, setCatQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const filteredCategories = useMemo(() => {
+    const q = catQuery.trim().toLowerCase();
+    if (!q) return [...ALL_CATEGORIES];
+    return ALL_CATEGORIES.filter(cat =>
+      cat.toLowerCase().includes(q) ||
+      (CATEGORY_LABELS[cat] || '').toLowerCase().includes(q) ||
+      (CATEGORY_OWASP[cat] || '').toLowerCase().includes(q)
+    );
+  }, [catQuery]);
+
+  const activePreset = useMemo(() => {
+    const cur = [...categories].sort().join(',');
+    for (const [name, list] of Object.entries(PRESETS)) {
+      if ([...list].sort().join(',') === cur) return name;
+    }
+    return null;
+  }, [categories]);
 
   useEffect(() => {
     const prefill = searchParams.get('target');
@@ -188,7 +207,11 @@ function NewScanForm() {
                   key={label}
                   type="button"
                   onClick={() => setCategories([...list])}
-                  className="px-2.5 py-1 rounded text-[11px] border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
+                  className={`px-2.5 py-1 rounded text-[11px] border transition-colors ${
+                    activePreset === label
+                      ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]'
+                      : 'border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]'
+                  }`}
                 >
                   {label}
                 </button>
@@ -203,8 +226,16 @@ function NewScanForm() {
             </div>
           </div>
 
+          <input
+            type="text"
+            value={catQuery}
+            onChange={e => setCatQuery(e.target.value)}
+            placeholder="Filter categories by name or OWASP ID (e.g. ssrf, A01, jwt)..."
+            className="w-full bg-[var(--color-bg)] border border-[var(--color-border)] rounded-lg px-3 py-1.5 text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-accent)]"
+          />
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {ALL_CATEGORIES.map(cat => {
+            {filteredCategories.map(cat => {
               const selected = categories.includes(cat);
               return (
                 <button
@@ -217,7 +248,14 @@ function NewScanForm() {
                       : 'border-[var(--color-border)] bg-[var(--color-bg)]/40 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]'
                   }`}
                 >
-                  <span className="truncate pr-2">{CATEGORY_LABELS[cat] || cat}</span>
+                  <span className="flex items-center gap-1.5 truncate pr-2">
+                    <span className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                      selected ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white' : 'border-[var(--color-border)]'
+                    }`}>
+                      {selected && <Check size={10} strokeWidth={3} />}
+                    </span>
+                    <span className="truncate">{CATEGORY_LABELS[cat] || cat}</span>
+                  </span>
                   <span className={`data-mono text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
                     selected ? 'bg-[var(--color-accent)]/20 text-[var(--color-accent)]' : 'bg-[var(--color-bg)] text-[var(--color-text-muted)]'
                   }`}>

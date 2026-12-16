@@ -79,6 +79,7 @@ services:
       - 8.8.8.8
       - 1.1.1.1
     environment:
+      - TZ=Asia/Kolkata
       - SERVICE_NAME=validator
       - RELIC_ROLE=guardian
       - LOG_LEVEL=INFO
@@ -102,6 +103,7 @@ services:
       - 8.8.8.8
       - 1.1.1.1
     environment:
+      - TZ=Asia/Kolkata
       - SERVICE_NAME=simulator
       - RELIC_ROLE=challenger
       - LOG_LEVEL=INFO
@@ -122,6 +124,7 @@ services:
     ports:
       - "3001:3001"
     environment:
+      - TZ=Asia/Kolkata
       - ORCHESTRATOR_URL=http://orchestrator:8000
       - API_KEY=${API_KEYS:-saptara-dev-key-change-me}
       - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:-}
@@ -152,15 +155,19 @@ services:
       retries: 10
       start_period: 10s
 
-  # The Messenger - The Swift
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - saptara-network
 
-  # Redis Exporter - exposes Redis metrics for Prometheus
   redis-exporter:
     image: oliver006/redis_exporter:latest
     environment:
@@ -168,11 +175,12 @@ services:
     ports:
       - "9121:9121"
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
     networks:
       - saptara-network
 
-  # Postgres Exporter - exposes PostgreSQL metrics for Prometheus
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:latest
     environment:
@@ -182,61 +190,79 @@ services:
     depends_on:
       database:
         condition: service_healthy
+    restart: unless-stopped
     networks:
       - saptara-network
 
-  # The Observer - The Watcher (Metrics)
   prometheus:
     image: prom/prometheus:latest
     ports:
       - "9090:9090"
+    environment:
+      - TZ=Asia/Kolkata
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
-      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     networks:
       - saptara-network
 
-  # Loki - Log Aggregation
   loki:
     image: grafana/loki:latest
     ports:
       - "3100:3100"
+    environment:
+      - TZ=Asia/Kolkata
     volumes:
-      - ./monitoring/loki-config.yml:/etc/loki/loki-config.yml
+      - ./monitoring/loki-config.yml:/etc/loki/loki-config.yml:ro
       - saptara_loki:/loki
     command: -config.file=/etc/loki/loki-config.yml
+    restart: unless-stopped
     networks:
       - saptara-network
 
-  # Promtail - Log Collector (ships Docker logs to Loki)
   promtail:
     image: grafana/promtail:latest
     volumes:
       - /var/log:/var/log:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./monitoring/promtail.yml:/etc/promtail/config.yml
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./monitoring/promtail.yml:/etc/promtail/config.yml:ro
     command: -config.file=/etc/promtail/config.yml
     depends_on:
       - loki
+    restart: unless-stopped
     networks:
       - saptara-network
 
-  # The Watcher's Vision (Dashboards)
   grafana:
     image: grafana/grafana:latest
     ports:
       - "3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=saptara_vision
+      - TZ=Asia/Kolkata
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-saptara_vision}
       - GF_PATHS_PROVISIONING=/etc/grafana/provisioning
     volumes:
       - saptara_vision:/var/lib/grafana
-      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
-      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
     depends_on:
-      - prometheus
-      - loki
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     networks:
       - saptara-network
 

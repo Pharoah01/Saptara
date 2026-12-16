@@ -792,6 +792,10 @@ class ScannerEngine:
                             status = TestStatus.VULNERABLE
                             level = VulnerabilityLevel.HIGH
                             details = f"Sensitive data exposed at {endpoint}: patterns found: {found}"
+                        elif endpoint in ("/robots.txt", "/sitemap.xml", "/security.txt", "/.well-known/security.txt"):
+                            status = TestStatus.PASSED
+                            level = None
+                            details = f"Public discovery endpoint {endpoint} accessible (200) with no sensitive data exposed"
                         else:
                             status = TestStatus.VULNERABLE
                             level = VulnerabilityLevel.LOW

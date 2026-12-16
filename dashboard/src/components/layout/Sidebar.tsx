@@ -68,6 +68,7 @@ export function Sidebar() {
               key={href}
               href={href}
               onClick={() => setOpen(false)}
+              aria-current={isActive ? 'page' : undefined}
               className={`group relative w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ${
                 isActive
                   ? 'bg-[var(--color-accent)]/15 text-[var(--color-accent)] shadow-sm'

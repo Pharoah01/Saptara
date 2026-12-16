@@ -1,6 +1,9 @@
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
+  external_labels:
+    app: saptara
+    version: "2.0.0"
 
 rule_files:
   - /etc/prometheus/alerts.yml
@@ -37,6 +40,11 @@ scrape_configs:
     static_configs:
       - targets: ['localhost:9090']
 
+  - job_name: grafana
+    static_configs:
+      - targets: ['grafana:3000']
+    metrics_path: /metrics
+
   - job_name: redis
     static_configs:
       - targets: ['redis-exporter:9121']
@@ -48,4 +56,9 @@ scrape_configs:
   - job_name: loki
     static_configs:
       - targets: ['loki:3100']
+    metrics_path: /metrics
+
+  - job_name: promtail
+    static_configs:
+      - targets: ['promtail:9080']
     metrics_path: /metrics

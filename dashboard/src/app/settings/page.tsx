@@ -42,21 +42,24 @@ export default function SettingsPage() {
             <ShieldCheck size={14} className="text-[var(--color-success)]" /> Web Hardening Active
           </div>
           <ul className="space-y-1.5 text-[var(--color-text-secondary)]">
-            <li>• Strict Content-Security-Policy &amp; frame-ancestors &apos;none&apos;</li>
+            <li>• Strict per-request nonce Content-Security-Policy (no unsafe-inline)</li>
             <li>• X-Frame-Options: DENY &amp; X-Content-Type-Options: nosniff</li>
-            <li>• Origin/Host CSRF validation + UUID path guards on API routes</li>
+            <li>• Edge WAF query/UA filter, Origin CSRF checks &amp; UUID guards</li>
             <li>• Rate limiting on scan launches and login attempts</li>
-            <li>• Optional HMAC HttpOnly SameSite=Strict dashboard auth (`DASHBOARD_PASSWORD`)</li>
+            <li>• Optional HMAC HttpOnly SameSite=Strict auth (<code className="data-mono text-[var(--color-text)]">DASHBOARD_PASSWORD</code>)</li>
           </ul>
         </div>
       </div>
 
       {tools && Object.keys(tools).length > 0 && (
         <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] overflow-hidden">
-          <div className="px-5 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-elevated)]">
+          <div className="px-5 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-elevated)] flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-secondary)]">
               Real Security Tools &amp; Threat-Intel APIs
             </h2>
+            <span className="data-mono text-[11px] text-[var(--color-text-muted)]">
+              {Object.values(tools).filter(t => t.available).length}/{Object.values(tools).length} ready
+            </span>
           </div>
           <div className="divide-y divide-[var(--color-border)]/60">
             {Object.values(tools).map(t => (

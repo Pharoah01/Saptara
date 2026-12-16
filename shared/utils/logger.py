@@ -33,7 +33,7 @@ class InterceptHandler(logging.Handler):
 def setup_logging(
     level: str = "INFO",
     log_file: Optional[str] = None,
-    service_name: str = "security-test",
+    service_name: str = "saptara",
     enable_rich: bool = True
 ) -> None:
     """

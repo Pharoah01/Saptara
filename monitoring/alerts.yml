@@ -28,6 +28,24 @@ groups:
           summary: "High vulnerability detection rate"
           description: "Detecting {{ $value | humanize }} vulnerabilities/sec."
 
+      - alert: CriticalVulnerabilitySpike
+        expr: sum(rate(saptara_vulnerabilities_found_total{severity="critical"}[5m])) > 0.5
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical vulnerabilities spiking"
+          description: "Detecting {{ $value | humanize }} critical findings/sec."
+
+      - alert: HighTestErrorRate
+        expr: sum by(service) (rate(saptara_tests_total{status="error"}[5m])) > 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High probe error rate on {{ $labels.service }}"
+          description: "{{ $labels.service }} is recording {{ $value | humanize }} errors/sec."
+
       - alert: SlowScanDuration
         expr: rate(saptara_scan_duration_seconds_sum[5m]) / rate(saptara_scan_duration_seconds_count[5m]) > 120
         for: 5m
@@ -36,6 +54,15 @@ groups:
         annotations:
           summary: "Scans taking too long on {{ $labels.service }}"
           description: "Average scan duration is {{ $value | humanizeDuration }}."
+
+      - alert: HighOutboundHttpLatency
+        expr: avg by(service) (rate(saptara_http_request_duration_seconds_sum[5m]) / rate(saptara_http_request_duration_seconds_count[5m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High target HTTP latency on {{ $labels.service }}"
+          description: "Average outbound target response time is {{ $value | humanizeDuration }}."
 
   - name: saptara.redis
     rules:

@@ -4,7 +4,7 @@
 
 # Default target
 help:
-	@echo "🛡️  Security Testing Suite - Available Commands"
+	@echo "SAPTARA v2.0.0 — Available Commands"
 	@echo "================================================"
 	@echo "Development:"
 	@echo "  install      Install production dependencies"
@@ -56,25 +56,27 @@ build:
 	docker compose build orchestrator scanner validator simulator dashboard
 
 up:
-	docker-compose up -d
-	@echo "🚀 Services starting up..."
+	docker compose up -d
+	@echo "Services starting up..."
+	@echo "Dashboard:    http://localhost:3001"
 	@echo "Orchestrator: http://localhost:8000"
-	@echo "Scanner: http://localhost:8001"
-	@echo "Validator: http://localhost:8002"
-	@echo "Simulator: http://localhost:8003"
-	@echo "Grafana: http://localhost:3000"
+	@echo "Scanner:      http://localhost:8001"
+	@echo "Validator:    http://localhost:8002"
+	@echo "Simulator:    http://localhost:8003"
+	@echo "Prometheus:   http://localhost:9090"
+	@echo "Grafana:      http://localhost:3000"
 
 down:
-	docker-compose down
+	docker compose down
 
 logs:
-	docker-compose logs -f
+	docker compose logs -f
 
 logs-orchestrator:
-	docker-compose logs -f orchestrator
+	docker compose logs -f orchestrator
 
 logs-scanner:
-	docker-compose logs -f scanner
+	docker compose logs -f scanner
 
 # Health Checks
 health:
@@ -86,17 +88,16 @@ health:
 
 # Development
 dev-up:
-	docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 
 dev-logs:
-	docker-compose -f docker-compose.yml -f docker-compose.dev.yml logs -f
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml logs -f
 
-# Database Operations
 db-migrate:
-	docker-compose exec orchestrator alembic upgrade head
+	docker compose exec orchestrator alembic upgrade head
 
 db-reset:
-	docker-compose exec database psql -U security_user -d security_test -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+	docker compose exec database psql -U saptara_keeper -d saptara_knowledge -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
 	$(MAKE) db-migrate
 
 # Utilities
@@ -107,7 +108,7 @@ clean:
 	rm -rf .coverage htmlcov/ .pytest_cache/
 
 reset: down clean
-	docker-compose down -v
+	docker compose down -v
 	docker system prune -f
 	$(MAKE) build up
 
@@ -125,9 +126,9 @@ self-test:
 
 # Monitoring
 monitor:
-	@echo "📊 Opening monitoring dashboards..."
+	@echo "Opening monitoring dashboards..."
 	@echo "Prometheus: http://localhost:9090"
-	@echo "Grafana: http://localhost:3000 (admin/admin)"
+	@echo "Grafana:    http://localhost:3000 (admin / saptara_vision)"
 	open http://localhost:3000 || xdg-open http://localhost:3000 || echo "Open http://localhost:3000 manually"
 
 # Documentation
