@@ -82,6 +82,7 @@ cython_debug/
 .vscode/
 docker-compose.override.yml
 test_results/
+results/
 scan_reports/
 vulnerability_reports/
 security_logs/
