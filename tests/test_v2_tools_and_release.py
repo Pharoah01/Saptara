@@ -404,3 +404,64 @@ class TestUnreachableMockResponseHandling:
 
         assert val_hdr and all(r.status == TestStatus.ERROR for r in val_hdr)
         assert val_bot and all(r.status == TestStatus.ERROR for r in val_bot)
+
+    def test_simulator_and_bot_detection_false_positive_guards(self):
+        from services.simulator.simulator_engine import SimulatorEngine
+
+        class Resp:
+            def __init__(self, status=200, text="", headers=None):
+                self.status = status
+                self.text_content = text
+                self.headers = headers or {}
+                self.error = None
+
+        class StubClient:
+            def __init__(self, handler):
+                self._handler = handler
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_args):
+                return False
+            async def make_async_request(self, method, endpoint, *args, **kwargs):
+                return self._handler(method, endpoint, args, kwargs)
+
+        # 1. Next.js 308 relative trailing-slash redirect must NOT trigger Open Redirect,
+        #    while external Location https://evil.com must trigger Open Redirect.
+        #    Next.js 404 body mentioning javascript:alert(1) outside attributes must NOT trigger XSS.
+        def sim_handler(method, endpoint, args, kwargs):
+            payload = args[0] if args else kwargs.get("payload", "")
+            if endpoint == "/api/auth/logout/":
+                return Resp(308, "", {"location": f"/api/auth/logout?next={payload}"})
+            if endpoint == "/redirect":
+                return Resp(302, "", {"location": "https://evil.com"})
+            if endpoint == "/api/search/":
+                return Resp(404, f"<div>Route not found: /api/search/?q={payload}</div>")
+            return Resp(404, "Not found")
+
+        cfg = ScanConfig(target_url="http://dashboard:3001", intensity="light")
+        sim = SimulatorEngine()
+        with patch("services.simulator.simulator_engine.SecurityHTTPClient", lambda _c: StubClient(sim_handler)):
+            sim_results = asyncio.run(sim._simulate_basic_attacks(cfg, "sim-fp-guard"))
+
+        by_name = [r for r in sim_results if r.category == "Open Redirect"]
+        assert any(r.target_url.endswith("/api/auth/logout/") and r.status == TestStatus.PASSED for r in by_name)
+        assert any(r.target_url.endswith("/redirect") and r.status == TestStatus.VULNERABLE for r in by_name)
+
+        xss_res = [r for r in sim_results if r.category == "XSS — Exploit Confirmation" and r.payload == "javascript:alert(1)"]
+        assert xss_res and all(r.status == TestStatus.PASSED for r in xss_res)
+
+        # 2. Bot detection must NOT treat HTTP 200 HTML containing "robots" or "bottom" as blocked.
+        def bot_handler(_method, endpoint, _args, _kwargs):
+            if endpoint == "/":
+                return Resp(200, "<html><meta name='robots'><div class='bottom-0'>Hello</div></html>")
+            return Resp(403, "Access denied: automated scanner blocked")
+
+        scanner = ScannerEngine()
+        with patch("services.scanner.scanner_engine.SecurityHTTPClient", lambda _c: StubClient(bot_handler)), \
+             patch.object(scanner.payload_db, "get_malicious_user_agents", return_value=["sqlmap/1.0"]):
+            bot_results = asyncio.run(scanner._test_bot_detection(cfg, "bot-fp-guard"))
+
+        root_bot = [r for r in bot_results if r.target_url == "http://dashboard:3001/"]
+        api_bot = [r for r in bot_results if "/api/" in r.target_url]
+        assert len(root_bot) == 1 and root_bot[0].status == TestStatus.VULNERABLE
+        assert api_bot and all(r.status == TestStatus.PASSED for r in api_bot)

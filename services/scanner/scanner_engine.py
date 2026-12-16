@@ -710,10 +710,12 @@ class ScannerEngine:
                         body = getattr(resp, "text_content", "").lower()
 
                         blocked = (
-                            code in (403, 429)
+                            code in (403, 406, 429)
                             or "access denied" in body
-                            or "blocked" in body
-                            or "bot" in body
+                            or "request blocked" in body
+                            or "you have been blocked" in body
+                            or "bot detected" in body
+                            or "automated traffic" in body
                             or "captcha" in body
                         )
 

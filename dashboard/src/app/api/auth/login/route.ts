@@ -5,9 +5,21 @@ import { checkRateLimit } from '@/lib/security';
 const SESSION_COOKIE = 'saptara_session';
 
 export async function POST(req: NextRequest) {
-  const clientIp = req.headers.get('x-forwarded-for') || 'local';
-  if (!checkRateLimit(`login:${clientIp}`)) {
-    return NextResponse.json({ error: 'Too many login attempts' }, { status: 429 });
+  const clientIp = req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'local';
+  if (!checkRateLimit(`login:${clientIp}`, 10)) {
+    return NextResponse.json({ error: 'Too many login attempts — rate limit exceeded' }, { status: 429 });
+  }
+
+  let body: Record<string, unknown> = {};
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Malformed JSON request' }, { status: 400 });
+  }
+
+  const rawJoined = JSON.stringify(body).toLowerCase();
+  if (/('|"|\s)(or|union\s+select|drop\s+table)|--|\/\*|<script|onerror=|javascript:/i.test(rawJoined)) {
+    return NextResponse.json({ error: 'Invalid input: blocked by security validation' }, { status: 400 });
   }
 
   const configured = process.env.DASHBOARD_PASSWORD;
@@ -16,7 +28,6 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = await req.json();
     const submitted = String(body?.password || '');
     const a = Buffer.from(submitted, 'utf8');
     const b = Buffer.from(configured, 'utf8');

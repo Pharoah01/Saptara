@@ -4,6 +4,20 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 30;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
+export function checkRateLimit(clientKey: string, maxRequests: number = RATE_MAX_REQUESTS): boolean {
+  const now = Date.now();
+  const entry = rateBuckets.get(clientKey);
+  if (!entry || now > entry.resetAt) {
+    rateBuckets.set(clientKey, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= maxRequests) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
 export function isValidUuid(value: string): boolean {
   return UUID_RE.test(value);
 }
@@ -15,20 +29,6 @@ export function isValidHttpUrl(raw: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function checkRateLimit(clientKey: string): boolean {
-  const now = Date.now();
-  const entry = rateBuckets.get(clientKey);
-  if (!entry || now > entry.resetAt) {
-    rateBuckets.set(clientKey, { count: 1, resetAt: now + RATE_WINDOW_MS });
-    return true;
-  }
-  if (entry.count >= RATE_MAX_REQUESTS) {
-    return false;
-  }
-  entry.count += 1;
-  return true;
 }
 
 export function verifySameOrigin(req: Request): boolean {

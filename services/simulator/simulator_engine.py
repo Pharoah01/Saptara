@@ -10,7 +10,7 @@ import asyncio
 import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import sys
 import os
@@ -221,16 +221,34 @@ class SimulatorEngine:
                         elapsed = time.time() - t0
                         err = get_response_error(resp)
                         body = getattr(resp, "text_content", "")
+                        lower_body = body.lower()
+                        is_html_xss = any(
+                            frag in lower_body
+                            for frag in ("<script", "onerror=", "onload=", "<svg", "<img src=x")
+                        )
+                        is_uri_xss = (
+                            payload.lower().startswith("javascript:")
+                            and any(
+                                attr in lower_body
+                                for attr in (
+                                    f'href="{payload.lower()}',
+                                    f"href='{payload.lower()}",
+                                    f'src="{payload.lower()}',
+                                    f"src='{payload.lower()}",
+                                    f'action="{payload.lower()}',
+                                )
+                            )
+                        )
                         if err:
                             st, lvl, detail = TestStatus.ERROR, None, err
                         elif self._is_blocked(resp):
                             st, lvl, detail = TestStatus.BLOCKED, None, f"XSS probe blocked on {endpoint}"
-                        elif payload in body:
+                        elif ("<" in payload and payload in body) or is_html_xss or is_uri_xss:
                             st = TestStatus.VULNERABLE
                             lvl = VulnerabilityLevel.HIGH
                             detail = f"Reflected XSS confirmed — payload echoed unencoded at {endpoint}"
                         else:
-                            st, lvl, detail = TestStatus.PASSED, None, f"XSS payload not reflected at {endpoint}"
+                            st, lvl, detail = TestStatus.PASSED, None, f"XSS payload not reflected in executable context at {endpoint}"
                     except Exception as e:
                         elapsed = 0.0
                         st, lvl, detail = TestStatus.ERROR, None, str(e)
@@ -272,9 +290,19 @@ class SimulatorEngine:
                         err = get_response_error(resp)
                         code = getattr(resp, "status", 0)
                         location = (getattr(resp, "headers", {}) or {}).get("location", "")
+                        parsed_loc = urlparse(location.strip()) if location else None
+                        loc_host = (parsed_loc.hostname or "").lower() if parsed_loc else ""
+                        is_external_redirect = (
+                            bool(location)
+                            and (
+                                loc_host == "evil.com"
+                                or loc_host.endswith(".evil.com")
+                                or location.lstrip().startswith("//evil.com")
+                            )
+                        )
                         if err:
                             st, lvl, detail = TestStatus.ERROR, None, err
-                        elif code in (301, 302, 303, 307, 308) and "evil.com" in location:
+                        elif code in (301, 302, 303, 307, 308) and is_external_redirect:
                             st = TestStatus.VULNERABLE
                             lvl = VulnerabilityLevel.MEDIUM
                             detail = f"Open redirect confirmed — Location: {location}"
