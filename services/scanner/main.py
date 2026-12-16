@@ -20,6 +20,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.models import ScanConfig, TestResult, TestStatus
 from shared.utils import get_logger, discover_tools
 from shared.auth import verify_api_key
+from shared.security import apply_security_middleware
 from shared.db import init_db, AsyncSessionLocal, ScanResultRow, ScanJobRow, sanitize
 from shared import metrics as m
 from .scanner_engine import ScannerEngine
@@ -31,6 +32,7 @@ app = FastAPI(
     description="Comprehensive vulnerability scanning microservice",
     version="2.0.0",
 )
+apply_security_middleware(app)
 
 scanner_engine = ScannerEngine()
 scan_cache: Dict[str, Dict[str, Any]] = {}

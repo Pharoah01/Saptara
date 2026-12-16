@@ -32,6 +32,7 @@ from shared.utils import (
     generate_sarif_report,
 )
 from shared.auth import verify_api_key
+from shared.security import apply_security_middleware
 from sqlalchemy import select, update
 from shared.db import init_db, AsyncSessionLocal, ScanJobRow
 from shared import metrics as m
@@ -43,6 +44,7 @@ app = FastAPI(
     description="Coordinates all security testing microservices",
     version="2.0.0",
 )
+apply_security_middleware(app)
 
 SERVICES = {
     "scanner":   os.getenv("SCANNER_URL",   "http://scanner:8001"),

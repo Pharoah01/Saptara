@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isValidUuid } from '@/lib/security';
 
 const ORCHESTRATOR_URL = process.env.ORCHESTRATOR_URL || 'http://localhost:8000';
 const API_KEY = process.env.API_KEY || '';
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+  if (!isValidUuid(params.id)) {
+    return NextResponse.json({ error: 'Invalid orchestration ID' }, { status: 400 });
+  }
   try {
     const resp = await fetch(`${ORCHESTRATOR_URL}/orchestration/${params.id}/status`, {
       headers: { 'X-API-Key': API_KEY },
@@ -11,7 +15,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     });
     const data = await resp.json();
     return NextResponse.json(data, { status: resp.status });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ error: 'Failed to fetch status' }, { status: 500 });
   }
 }

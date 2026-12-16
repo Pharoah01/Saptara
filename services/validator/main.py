@@ -20,6 +20,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.models import ScanConfig, TestStatus
 from shared.utils import get_logger
 from shared.auth import verify_api_key
+from shared.security import apply_security_middleware
 from shared.db import init_db, AsyncSessionLocal, ScanResultRow, ScanJobRow, sanitize
 from shared import metrics as m
 from .validator_engine import ValidatorEngine
@@ -31,6 +32,7 @@ app = FastAPI(
     description="Validates implemented security features and configurations",
     version="2.0.0",
 )
+apply_security_middleware(app)
 
 validator_engine = ValidatorEngine()
 validation_cache: Dict[str, Dict[str, Any]] = {}
