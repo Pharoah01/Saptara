@@ -53,8 +53,7 @@ format:
 
 # Docker Operations
 build:
-	docker build -t saptara-base -f Dockerfile.base .
-	docker-compose build orchestrator scanner validator simulator
+	docker compose build orchestrator scanner validator simulator dashboard
 
 up:
 	docker-compose up -d

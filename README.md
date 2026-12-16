@@ -170,14 +170,11 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 ### 2. Build and start
 
 ```bash
-# Build the shared base image first
-sudo docker compose build base
-
-# Build all services
-sudo docker compose build
+# Build all services and dashboard
+docker compose build
 
 # Start everything
-sudo docker compose up -d
+docker compose up -d
 ```
 
 ### 3. Verify
