@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from shared.models import ScanConfig, ScanMode, TestCategory, TestResult, TestStatus, VulnerabilityLevel
 from shared.utils.tool_runner import discover_tools, is_tool_available
+from shared.utils.vapt_standards import compute_vapt_summary, enrich_test_result
+from shared.utils.vapt_report import generate_html_report, generate_markdown_report, generate_sarif_report
 from services.scanner.scanner_engine import ScannerEngine
 from services.scanner.tool_integrations import (
     extract_packages_from_manifest,
@@ -25,7 +27,9 @@ from services.scanner.tool_integrations import (
     parse_nuclei_jsonl,
     parse_sqlmap_output,
     parse_sslyze_json,
+    parse_subfinder_jsonl,
     parse_wafw00f_json,
+    parse_wapiti_json,
     parse_whatweb_json,
 )
 
@@ -189,6 +193,67 @@ class TestRealToolParsers:
         sql_res = parse_sqlmap_output(sqlmap_out, "https://example.com?id=1", "s5")
         assert len(sql_res) == 1
         assert sql_res[0].vulnerability_level == VulnerabilityLevel.CRITICAL
+
+    def test_parse_subfinder_and_wapiti(self):
+        sf_out = '{"host":"api.example.com"}\n{"host":"admin.example.com"}\n'
+        sf_res, hosts = parse_subfinder_jsonl(sf_out, "https://example.com", "s6")
+        assert len(sf_res) == 1
+        assert hosts == ["admin.example.com", "api.example.com"]
+
+        wapiti_raw = json.dumps({
+            "vulnerabilities": {
+                "SQL Injection": [{
+                    "level": 3,
+                    "method": "GET",
+                    "path": "/search",
+                    "parameter": "q",
+                    "info": "SQL syntax error reflected",
+                    "http_request": "GET /search?q=' HTTP/1.1",
+                    "curl_command": "curl 'https://example.com/search?q=%27'",
+                }]
+            }
+        })
+        w_res = parse_wapiti_json(wapiti_raw, "https://example.com", "s6")
+        assert len(w_res) == 1
+        assert w_res[0].category == "SQL Injection"
+        assert w_res[0].evidence["curl_command"].startswith("curl ")
+
+    def test_vapt_enrichment_and_reports(self):
+        res = enrich_test_result(TestResult(
+            id="v1",
+            category="SQL Injection",
+            test_name="SQLi on /login",
+            status=TestStatus.VULNERABLE,
+            vulnerability_level=VulnerabilityLevel.CRITICAL,
+            target_url="https://example.com/login",
+            method="POST",
+            payload="' OR 1=1--",
+            response_code=500,
+            details="PostgreSQL syntax error returned in body",
+            service_name="scanner",
+            recommendations="Use parameterized queries.",
+        ))
+        assert res.metadata["cwe"] == "CWE-89"
+        assert res.metadata["cvss_score"] == 9.8
+        assert res.evidence["probe_input"] == "' OR 1=1--"
+
+        orch = {
+            "orchestration_id": "orch-12345678",
+            "config": {"target_url": "https://example.com", "scan_mode": "hybrid", "intensity": "medium"},
+            "service_results": {
+                "scanner": {"status": "completed", "results": {"results": [res.model_dump() if hasattr(res, "model_dump") else res.dict()]}}
+            },
+        }
+        summary = compute_vapt_summary(orch)
+        assert summary["risk_rating"] == "CRITICAL"
+        assert summary["max_cvss"] == 9.8
+
+        md = generate_markdown_report(orch)
+        html_doc = generate_html_report(orch)
+        sarif = generate_sarif_report(orch)
+        assert "CWE-89" in md and "PostgreSQL syntax error" in md
+        assert "<html" in html_doc and "SAPTARA v2.0.0" in html_doc
+        assert sarif["version"] == "2.1.0" and len(sarif["runs"][0]["results"]) == 1
 
 
 class TestScannerToolsOnlyMode:

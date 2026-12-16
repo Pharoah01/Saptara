@@ -11,7 +11,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig, ScanMode, TestResult, TestStatus, VulnerabilityLevel
-from shared.utils import get_logger, SecurityHTTPClient, is_tool_available, run_tool_command
+from shared.utils import get_logger, SecurityHTTPClient, is_tool_available, run_tool_command, enrich_results
 
 logger = get_logger(__name__)
 
@@ -40,7 +40,7 @@ class ValidatorEngine:
             _run(self._validate_security_headers),
             _run(self._validate_robots_txt),
         ])
-        results = [r for batch in batches for r in batch]
+        results = enrich_results([r for batch in batches for r in batch])
         logger.info(f"Validation {validation_id} completed with {len(results)} results")
         return results
     

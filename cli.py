@@ -441,26 +441,38 @@ def status(ctx, orchestration_id, watch):
 
 @cli.command()
 @click.argument("orchestration_id")
-@click.option("--format", "-f", type=click.Choice(["table", "json"]),
-              default="table", show_default=True, help="Output format")
+@click.option("--format", "-f", type=click.Choice(["table", "json", "markdown", "html", "sarif"]),
+              default="table", show_default=True, help="Output / report format")
 @click.option("--save", "-s", metavar="PATH",
-              help="Save to specific path  [default: results/<domain>_<ts>.json]")
+              help="Save to specific path  [default: results/<domain>_<ts>.<ext>]")
 @click.pass_context
 def results(ctx, orchestration_id, format, save):
-    """
-    Fetch and display results of a completed scan.
-
-    \b
-    Examples:
-      saptara results <id>
-      saptara results <id> --format json
-      saptara results <id> --save /tmp/report.json
-    """
     _print_banner()
     url = ctx.obj["orchestrator_url"]
     headers = auth_headers(ctx)
 
     try:
+        if format in ("markdown", "html", "sarif"):
+            with console.status(f"  Generating {format.upper()} VAPT report..."):
+                resp = httpx.get(
+                    f"{url}/orchestration/{orchestration_id}/report",
+                    params={"format": format},
+                    headers=headers,
+                    timeout=15.0,
+                )
+            if resp.status_code != 200:
+                console.print(f"  [red][!] HTTP {resp.status_code}: {resp.text}[/red]")
+                return
+            ext = "md" if format == "markdown" else "sarif.json" if format == "sarif" else "html"
+            os.makedirs("results", exist_ok=True)
+            path = save or os.path.join("results", f"vapt_{orchestration_id[:8]}.{ext}")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(resp.text)
+            if format == "markdown":
+                console.print(resp.text)
+            console.print(f"\n  [green][+] {format.upper()} VAPT report saved → {path}[/green]")
+            return
+
         with console.status("  Fetching results..."):
             resp = httpx.get(f"{url}/orchestration/{orchestration_id}/results",
                              headers=headers, timeout=10.0)
@@ -477,9 +489,7 @@ def results(ctx, orchestration_id, format, save):
             _display_results_table(data)
 
         path = save or _save_results(data)
-        if not save:
-            pass
-        else:
+        if save:
             with open(save, "w") as f:
                 json.dump(data, f, indent=2, default=str)
 
@@ -642,13 +652,20 @@ def _wait_for_completion(url: str, oid: str, headers: dict):
 #--- _display_results_table ---
 
 def _display_results_table(data: Dict[str, Any]):
-    """
-    Terminal output: category-level summary + only failed/vulnerable rows.
-    Every single test result is always written to the JSON file via _save_results().
-    """
     total_tests = 0
     total_vulns = 0
     total_failed = 0
+
+    summary = data.get("vapt_summary")
+    if summary:
+        tools_str = ", ".join(summary.get("tools_used") or []) or "saptara-engine"
+        console.print()
+        console.print(Rule("[bold]VAPT Assessment Overview[/bold]"))
+        console.print(
+            f"  Risk Rating : [bold]{summary.get('risk_rating', '—')}[/bold]  "
+            f"(Max CVSS: {summary.get('max_cvss', 0.0)})"
+        )
+        console.print(f"  Tools Used  : [cyan]{tools_str}[/cyan]")
 
     for svc in ["scanner", "simulator", "validator"]:
         svc_data = data.get("service_results", {}).get(svc)
@@ -669,7 +686,6 @@ def _display_results_table(data: Dict[str, Any]):
             console.print(f"  [dim]No results  (status: {st})[/dim]")
             continue
 
-        #--- Category summary ---
         from collections import defaultdict
         cat_stats: Dict[str, Dict] = defaultdict(lambda: {"total": 0, "vuln": 0, "fail": 0, "pass": 0})
         for r in results:
@@ -698,29 +714,51 @@ def _display_results_table(data: Dict[str, Any]):
 
         console.print(cat_table)
 
-        #--- Issues requiring attention ---
+        # CRITICAL: Render full exact behavior and evidence proof rather than truncated severity rows.
         attention = [r for r in results if r.get("status") in ("vulnerable", "failed", "error")]
         if attention:
-            console.print(f"  [bold]Issues requiring attention ({len(attention)}):[/bold]")
-            issue_table = Table(box=box.SIMPLE_HEAD, show_edge=False, padding=(0, 1), expand=True)
-            issue_table.add_column("STATUS",   width=6,  no_wrap=True)
-            issue_table.add_column("SEV",      width=10, no_wrap=True)
-            issue_table.add_column("CATEGORY", width=26, style="dim", no_wrap=True)
-            issue_table.add_column("TEST",     width=36)
-            issue_table.add_column("DETAILS",  style="dim")
-
-            for r in attention:
-                st  = r.get("status", "")
+            console.print(f"  [bold]Exact Findings & Proof ({len(attention)}):[/bold]")
+            for idx, r in enumerate(attention, 1):
+                st = r.get("status", "")
                 sev = r.get("vulnerability_level") or ""
-                det = r.get("details", "") or ""
-                issue_table.add_row(
-                    STATUS_ICONS.get(st, st),
-                    SEVERITY_COLORS.get(sev, SEVERITY_COLORS[""]),
-                    r.get("category", ""),
-                    r.get("test_name", ""),
-                    det[:70] + ("…" if len(det) > 70 else ""),
-                )
-            console.print(issue_table)
+                meta = r.get("metadata") or {}
+                ev = r.get("evidence") or {}
+                tool = meta.get("tool") or ev.get("tool") or "saptara-engine"
+                cwe = meta.get("cwe") or "—"
+                cvss = meta.get("cvss_score")
+                owasp = meta.get("owasp_2025") or ""
+                code = r.get("response_code")
+                rt = r.get("response_time")
+                req_line = f"{r.get('method', 'GET')} {r.get('target_url', '')}"
+                if code is not None:
+                    req_line += f"  →  HTTP {code}"
+                if rt is not None:
+                    req_line += f" ({rt:.2f}s)"
+
+                body_lines = [
+                    f"[bold]What Happened :[/bold] {r.get('details') or '—'}",
+                    f"[bold]Request/Target:[/bold] [cyan]{req_line}[/cyan]",
+                    f"[bold]Tool / Std    :[/bold] {tool} | {owasp or r.get('category', '')} | {cwe}"
+                    + (f" | CVSS {cvss}" if cvss else ""),
+                ]
+                if r.get("payload"):
+                    body_lines.append(f"[bold]Probe/Payload :[/bold] [yellow]{r.get('payload')}[/yellow]")
+                proof_items = {
+                    k: v for k, v in ev.items()
+                    if v is not None and k not in ("tool", "http_method", "target_url", "response_code", "response_time_s", "probe_input")
+                }
+                if proof_items:
+                    body_lines.append(f"[bold]Proof/Evidence:[/bold] {json.dumps(proof_items, default=str)}")
+                if r.get("recommendations"):
+                    body_lines.append(f"[bold]Remediation   :[/bold] [green]{r.get('recommendations')}[/green]")
+
+                header_sev = SEVERITY_COLORS.get(sev, SEVERITY_COLORS[""]).strip()
+                console.print(Panel(
+                    "\n".join(body_lines),
+                    title=f"#{idx} {STATUS_ICONS.get(st, st)} [{header_sev}] {r.get('test_name', '')}",
+                    border_style="red" if st == "vulnerable" else "yellow",
+                    padding=(0, 1),
+                ))
 
         vuln_c  = sum(1 for r in results if r.get("status") == "vulnerable")
         fail_c  = sum(1 for r in results if r.get("status") == "failed")
@@ -735,14 +773,13 @@ def _display_results_table(data: Dict[str, Any]):
             f"[yellow]{fail_c} failed[/yellow]"
         )
 
-    #--- Final summary ---
     console.print()
     console.print(Rule("[bold]Summary[/bold]"))
     console.print(f"  Total tests      : {total_tests}")
     console.print(f"  Vulnerable       : [red]{total_vulns}[/red]")
     console.print(f"  Failed checks    : [yellow]{total_failed}[/yellow]")
     console.print(f"  Completed at     : {_now_ist()}")
-    console.print(f"  [dim](Full test-by-test detail is in the saved JSON file)[/dim]")
+    console.print(f"  [dim](Export full VAPT reports with: saptara results <id> -f html|markdown|sarif)[/dim]")
 
 
 if __name__ == "__main__":

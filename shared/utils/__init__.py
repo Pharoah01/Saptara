@@ -14,6 +14,8 @@ from .tool_runner import (
     query_crtsh_api,
     check_dns_security,
 )
+from .vapt_standards import enrich_test_result, enrich_results, compute_vapt_summary
+from .vapt_report import generate_markdown_report, generate_html_report, generate_sarif_report
 
 __all__ = [
     'get_logger',
@@ -28,4 +30,10 @@ __all__ = [
     'query_osv_api',
     'query_crtsh_api',
     'check_dns_security',
+    'enrich_test_result',
+    'enrich_results',
+    'compute_vapt_summary',
+    'generate_markdown_report',
+    'generate_html_report',
+    'generate_sarif_report',
 ]

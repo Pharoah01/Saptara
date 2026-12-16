@@ -106,6 +106,12 @@ TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "description": "Network service & HTTP NSE security script scanner",
         "categories": ["ssl_tls_security", "api_enumeration", "security_headers"],
     },
+    "subfinder": {
+        "binary": "subfinder",
+        "kind": "cli",
+        "description": "Passive subdomain & external attack-surface discovery",
+        "categories": ["api_enumeration", "information_disclosure"],
+    },
     "osv_api": {
         "binary": None,
         "kind": "api",
@@ -142,7 +148,7 @@ def is_tool_available(tool_name: str, sqlmap_api_url: Optional[str] = None) -> b
             return True
         except ImportError:
             return False
-    # osv_api and crtsh_api use httpx, which is a core requirement
+    # CRITICAL: Always available via httpx; no local binary required.
     return True
 
 
@@ -173,7 +179,7 @@ async def run_tool_command(
     """Execute a security tool binary safely without a shell and capture output."""
     t0 = time.time()
     env = os.environ.copy()
-    # Keep tools from failing if user HOME is read-only inside restricted sandboxes
+    # CRITICAL: Force writable HOME so Nuclei/Subfinder config dirs do not fail on read-only HOME.
     env.setdefault("HOME", "/tmp")
     if env_overrides:
         env.update(env_overrides)

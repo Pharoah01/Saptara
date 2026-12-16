@@ -13,8 +13,8 @@ from shared.utils.timezone import now_ist
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from pydantic import BaseModel
 
@@ -22,7 +22,14 @@ import sys
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig
-from shared.utils import get_logger, discover_tools
+from shared.utils import (
+    get_logger,
+    discover_tools,
+    compute_vapt_summary,
+    generate_html_report,
+    generate_markdown_report,
+    generate_sarif_report,
+)
 from shared.auth import verify_api_key
 from sqlalchemy import select, update
 from shared.db import init_db, AsyncSessionLocal, ScanJobRow
@@ -193,7 +200,25 @@ async def get_orchestration_status(orchestration_id: str):
 async def get_orchestration_results(orchestration_id: str):
     if orchestration_id not in orchestration_cache:
         raise HTTPException(status_code=404, detail="Orchestration not found")
-    return orchestration_cache[orchestration_id]
+    rec = orchestration_cache[orchestration_id]
+    return {**rec, "vapt_summary": compute_vapt_summary(rec)}
+
+
+@app.get("/orchestration/{orchestration_id}/report", dependencies=[Depends(verify_api_key)])
+async def get_orchestration_report(
+    orchestration_id: str,
+    format: str = Query("html", pattern="^(html|markdown|sarif|json)$"),
+):
+    if orchestration_id not in orchestration_cache:
+        raise HTTPException(status_code=404, detail="Orchestration not found")
+    rec = orchestration_cache[orchestration_id]
+    if format == "html":
+        return HTMLResponse(content=generate_html_report(rec))
+    if format == "markdown":
+        return PlainTextResponse(content=generate_markdown_report(rec), media_type="text/markdown")
+    if format == "sarif":
+        return JSONResponse(content=generate_sarif_report(rec))
+    return JSONResponse(content={**rec, "vapt_summary": compute_vapt_summary(rec)})
 
 
 @app.delete("/orchestration/{orchestration_id}", dependencies=[Depends(verify_api_key)])

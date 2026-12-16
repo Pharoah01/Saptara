@@ -60,12 +60,10 @@ class ScanMode(str, Enum):
 
 class ScanConfig(BaseModel):
     """Scan configuration model"""
-    
-    # Target configuration
+
     target_url: str = Field(..., description="Target URL to scan")
     target_name: Optional[str] = Field(None, description="Human-readable target name")
-    
-    # Test selection
+
     test_categories: List[TestCategory] = Field(
         default_factory=lambda: list(TestCategory),
         description="Test categories to execute"
@@ -74,31 +72,25 @@ class ScanConfig(BaseModel):
         default=IntensityLevel.MEDIUM,
         description="Test intensity level"
     )
-    
-    # Execution configuration
+
     timeout: int = Field(default=10, description="Request timeout in seconds")
     delay: float = Field(default=0.5, description="Delay between requests in seconds")
     max_concurrent: int = Field(default=5, description="Maximum concurrent requests")
     retry_attempts: int = Field(default=3, description="Number of retry attempts for failed requests")
-    
-    # Output configuration
+
     verbose: bool = Field(default=False, description="Enable verbose output")
     save_evidence: bool = Field(default=True, description="Save evidence of vulnerabilities")
     output_format: str = Field(default="json", description="Output format (json, xml, csv)")
-    
-    # Authentication (if needed)
+
     auth_token: Optional[str] = Field(None, description="Authentication token")
     auth_headers: Optional[Dict[str, str]] = Field(None, description="Authentication headers")
-    
-    # Custom configuration
+
     custom_headers: Optional[Dict[str, str]] = Field(None, description="Custom HTTP headers")
     custom_payloads: Optional[Dict[str, List[str]]] = Field(None, description="Custom test payloads")
     excluded_endpoints: Optional[List[str]] = Field(None, description="Endpoints to exclude from testing")
-    
-    # Rate limiting
+
     requests_per_second: Optional[float] = Field(None, description="Rate limit for requests per second")
 
-    # V2 Real Tools & External API Configuration
     scan_mode: ScanMode = Field(
         default=ScanMode.HYBRID,
         description="Scan mode: hybrid (tools + engine), tools_only (real tools/APIs), or payloads_only"
@@ -112,7 +104,6 @@ class ScanConfig(BaseModel):
         description="Optional sqlmapapi REST server URL (e.g. http://localhost:8775)"
     )
 
-    # Metadata
     scan_id: Optional[str] = Field(None, description="Unique scan identifier")
     user_agent: str = Field(
         default="SAPTARA/2.0 (Authorized Testing)",

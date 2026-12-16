@@ -17,7 +17,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig, TestResult, TestStatus, VulnerabilityLevel
-from shared.utils import get_logger, SecurityHTTPClient
+from shared.utils import get_logger, SecurityHTTPClient, enrich_results
 
 logger = get_logger(__name__)
 
@@ -60,7 +60,7 @@ class SimulatorEngine:
                 return []
 
         batches = await asyncio.gather(*[_run_scenario(s) for s in scenarios])
-        results = [r for batch in batches for r in batch]
+        results = enrich_results([r for batch in batches for r in batch])
 
         logger.info(f"Simulation {simulation_id} completed — {len(results)} results")
         return results

@@ -57,7 +57,9 @@ export interface TestResult {
   response_time?: number;
   service_name: string;
   details?: string;
+  evidence?: Record<string, any>;
   recommendations?: string;
+  metadata?: Record<string, any>;
 }
 
 export interface ServiceResult {
@@ -68,6 +70,16 @@ export interface ServiceResult {
   };
 }
 
+export interface VaptSummary {
+  total_checks: number;
+  status_counts: Record<string, number>;
+  severity_counts: Record<string, number>;
+  risk_rating: string;
+  max_cvss: number;
+  tools_used: string[];
+  owasp_breakdown: Record<string, number>;
+}
+
 export interface Orchestration {
   orchestration_id: string;
   config: ScanConfig | Record<string, any>;
@@ -75,6 +87,7 @@ export interface Orchestration {
   progress: number;
   current_stage: string;
   service_results: Record<string, ServiceResult>;
+  vapt_summary?: VaptSummary;
   started_at: string;
   completed_at: string | null;
   error: string | null;

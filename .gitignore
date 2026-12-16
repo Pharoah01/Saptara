@@ -111,4 +111,5 @@ dashboard/node_modules/
 dashboard/.next/
 dashboard/.env.local
 !dashboard/src/lib/
+!dashboard/src/app/api/orchestration/*/report/
 *.tsbuildinfo

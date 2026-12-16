@@ -122,10 +122,12 @@ The Simulator receives the Scanner's confirmed vulnerability categories and sele
 - Session cookie security, Input validation
 - Security headers, Robots.txt, Security middleware
 
-**Real Security Tools & External APIs (V2)**
-- **Nuclei**, **SQLMap / sqlmapapi**, **SSLyze**, **WafW00f**, **WhatWeb**, **Nikto**, **FFUF**, **Nmap** (auto-detected when installed)
-- **OSV.dev API** live CVE/GHSA advisory lookup for discovered dependencies & fingerprinted packages
-- **crt.sh API** Certificate Transparency verification & **dnspython** DMARC/CAA DNS checks
+**Real Security Tools & Full-Scale VAPT Engine (V2)**
+- **Recon & Surface Discovery**: `subfinder` passive subdomain discovery + live HTML link/form/parameter crawling + `nmap` port/NSE service checks
+- **Vulnerability Assessment Tools**: **Nuclei**, **SQLMap / sqlmapapi**, **Wapiti**, **SSLyze**, **WafW00f**, **WhatWeb**, **Nikto**, **FFUF**
+- **Threat-Intel & DNS APIs**: **OSV.dev API** live CVE/GHSA advisory lookup, **crt.sh API** Certificate Transparency, **dnspython** DMARC/CAA/SPF verification
+- **Exact Proof & Standards Enrichment**: Every finding records HTTP method/URL/status, payloads, matched excerpts, `curl` commands, **OWASP 2025**, **CWE**, and **CVSS v3.1** scores
+- **VAPT Deliverables**: Export executive & technical reports in **HTML**, **Markdown**, **SARIF 2.1.0**, and **JSON**
 - Configurable execution modes: `hybrid` (default), `tools_only`, or `payloads_only`
 
 **Infrastructure & Web UI**
@@ -234,11 +236,11 @@ saptara scan -t https://target.com -i light \
 # Watch live progress
 saptara status <id> --watch
 
-# Get results as JSON
-saptara results <id> --format json
-
-# Save results to specific path
-saptara results <id> --save /tmp/report.json
+# Export VAPT reports (HTML, Markdown, SARIF 2.1.0, JSON)
+saptara results <id> --format html
+saptara results <id> --format markdown
+saptara results <id> --format sarif
+saptara results <id> --format json --save /tmp/report.json
 ```
 
 ### Available categories (22 — OWASP Top 10 2025)

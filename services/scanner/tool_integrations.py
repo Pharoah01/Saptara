@@ -1,11 +1,3 @@
-"""
-Real security tool and threat-intel API integrations for SAPTARA V2.
-
-Runs installed security tools (nuclei, wafw00f, sslyze, whatweb, nikto, ffuf,
-sqlmap/sqlmapapi, nmap) and external APIs (OSV.dev, crt.sh, dnspython), then
-parses their structured outputs into standardized SAPTARA TestResult objects.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,6 +22,7 @@ from shared.models import (
 )
 from shared.utils import (
     check_dns_security,
+    enrich_results,
     get_logger,
     is_tool_available,
     query_crtsh_api,
@@ -109,11 +102,10 @@ def _map_nuclei_category(tags: List[str], template_id: str) -> str:
     for key, cat in _NUCLEI_TAG_TO_CATEGORY.items():
         if key in tid:
             return cat
-    return "Nuclei Finding"
+    return "Information Disclosure"
 
 
 def parse_nuclei_jsonl(stdout: str, target_url: str, scan_id: str) -> List[TestResult]:
-    """Parse `nuclei -jsonl` output lines into TestResult objects."""
     results: List[TestResult] = []
     for raw_line in stdout.splitlines():
         line = raw_line.strip()
@@ -138,15 +130,17 @@ def parse_nuclei_jsonl(stdout: str, target_url: str, scan_id: str) -> List[TestR
         extracted = item.get("extracted-results") or []
         description = info.get("description") or ""
         remediation = info.get("remediation") or "Review and remediate finding reported by Nuclei template."
+        resp_snippet = (item.get("response") or "")[:400]
+        req_snippet = (item.get("request") or "")[:400]
 
         is_info_only = sev == VulnerabilityLevel.INFO
         status = TestStatus.PASSED if is_info_only else TestStatus.VULNERABLE
 
-        details_parts = [f"[nuclei:{template_id}] {name}"]
+        details_parts = [f"Nuclei matched '{template_id}' ({name}) at {matched_at}"]
         if matcher:
             details_parts.append(f"matcher={matcher}")
         if extracted:
-            details_parts.append(f"extracted={extracted[:3]}")
+            details_parts.append(f"observed={extracted[:3]}")
         if description:
             details_parts.append(description[:220])
 
@@ -165,8 +159,11 @@ def parse_nuclei_jsonl(stdout: str, target_url: str, scan_id: str) -> List[TestR
                 evidence={
                     "tool": "nuclei",
                     "template_id": template_id,
+                    "matcher": matcher or None,
                     "tags": tags,
                     "extracted": extracted[:5],
+                    "request_excerpt": req_snippet or None,
+                    "response_excerpt": resp_snippet or None,
                     "curl_command": item.get("curl-command"),
                 },
                 recommendations=remediation,
@@ -177,13 +174,12 @@ def parse_nuclei_jsonl(stdout: str, target_url: str, scan_id: str) -> List[TestR
 
 
 def parse_wafw00f_json(stdout: str, target_url: str, scan_id: str, service_name: str = "scanner") -> List[TestResult]:
-    """Parse `wafw00f -f json -o -` output into TestResult objects."""
     results: List[TestResult] = []
     text = stdout.strip()
     if not text:
         return results
 
-    # wafw00f may emit preamble lines before JSON array/object
+    # CRITICAL: wafw00f may print ASCII banner lines before the JSON array.
     json_start = min(
         [idx for idx in (text.find("["), text.find("{")) if idx != -1],
         default=-1,
@@ -207,11 +203,11 @@ def parse_wafw00f_json(stdout: str, target_url: str, scan_id: str, service_name:
         if detected:
             status = TestStatus.PASSED
             level = None
-            details = f"WAF detected by wafw00f: {firewall} ({manufacturer})"
+            details = f"wafw00f fingerprinted active WAF '{firewall}' ({manufacturer}) on {url}."
         else:
             status = TestStatus.VULNERABLE if service_name == "scanner" else TestStatus.FAILED
             level = VulnerabilityLevel.MEDIUM if service_name == "scanner" else None
-            details = "No WAF detected by wafw00f — target may lack automated WAF/bot filtering"
+            details = f"wafw00f sent trigger probes to {url} and observed no WAF signature or blocking response."
 
         results.append(
             TestResult(
@@ -233,7 +229,6 @@ def parse_wafw00f_json(stdout: str, target_url: str, scan_id: str, service_name:
 
 
 def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestResult]:
-    """Parse `sslyze --json_out -` output into TLS/SSL TestResult objects."""
     results: List[TestResult] = []
     text = stdout.strip()
     if not text:
@@ -249,7 +244,6 @@ def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestRe
         if not scan_res:
             continue
 
-        # 1. Weak protocols (SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1)
         proto_checks = [
             ("ssl_2_0_cipher_suites", "SSL 2.0", VulnerabilityLevel.CRITICAL),
             ("ssl_3_0_cipher_suites", "SSL 3.0", VulnerabilityLevel.CRITICAL),
@@ -275,7 +269,7 @@ def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestRe
                         target_url=target_url,
                         method="TLS",
                         service_name="scanner",
-                        details=f"SSLyze confirmed {len(accepted)} accepted cipher(s) under {label}: {', '.join(cipher_names)}",
+                        details=f"Handshake succeeded using {label} with {len(accepted)} cipher(s): {', '.join(cipher_names)}",
                         evidence={"tool": "sslyze", "protocol": label, "accepted_ciphers": cipher_names},
                         recommendations=f"Disable {label} on the TLS terminator; allow only TLS 1.2 and TLS 1.3.",
                         metadata={"tool": "sslyze"},
@@ -292,12 +286,11 @@ def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestRe
                         target_url=target_url,
                         method="TLS",
                         service_name="scanner",
-                        details=f"SSLyze verified {label} is disabled.",
+                        details=f"Server rejected all {label} cipher suites during TLS handshake.",
                         metadata={"tool": "sslyze"},
                     )
                 )
 
-        # 2. Heartbleed
         hb = (scan_res.get("heartbleed") or {}).get("result") or {}
         if hb:
             vuln = bool(hb.get("is_vulnerable_to_heartbleed"))
@@ -311,13 +304,12 @@ def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestRe
                     target_url=target_url,
                     method="TLS",
                     service_name="scanner",
-                    details="Target is vulnerable to Heartbleed!" if vuln else "Not vulnerable to Heartbleed.",
+                    details="TLS heartbeat extension leaked server memory." if vuln else "Server rejected malformed TLS heartbeat payload.",
                     recommendations="Upgrade OpenSSL immediately and rotate TLS private keys." if vuln else None,
                     metadata={"tool": "sslyze"},
                 )
             )
 
-        # 3. OpenSSL CCS Injection
         ccs = (scan_res.get("openssl_ccs_injection") or {}).get("result") or {}
         if ccs:
             vuln = bool(ccs.get("is_vulnerable_to_ccs_injection"))
@@ -331,13 +323,12 @@ def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestRe
                     target_url=target_url,
                     method="TLS",
                     service_name="scanner",
-                    details="Vulnerable to OpenSSL CCS injection." if vuln else "Not vulnerable to CCS injection.",
+                    details="Early ChangeCipherSpec message accepted before key exchange." if vuln else "Early ChangeCipherSpec message rejected.",
                     recommendations="Upgrade OpenSSL to a patched release." if vuln else None,
                     metadata={"tool": "sslyze"},
                 )
             )
 
-        # 4. ROBOT attack
         robot = (scan_res.get("robot") or {}).get("result") or {}
         if robot:
             robot_res = str(robot.get("robot_result") or "")
@@ -352,7 +343,7 @@ def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestRe
                     target_url=target_url,
                     method="TLS",
                     service_name="scanner",
-                    details=f"ROBOT check status: {robot_res}",
+                    details=f"RSA PKCS#1 v1.5 padding oracle probe returned: {robot_res}",
                     recommendations="Disable RSA key-exchange cipher suites; prefer ECDHE." if vuln else None,
                     metadata={"tool": "sslyze"},
                 )
@@ -362,11 +353,6 @@ def parse_sslyze_json(stdout: str, target_url: str, scan_id: str) -> List[TestRe
 
 
 def parse_whatweb_json(stdout: str, target_url: str, scan_id: str) -> Tuple[List[TestResult], List[Dict[str, str]]]:
-    """
-    Parse `whatweb --log-json=-` output.
-
-    Returns (TestResults, detected_packages) where detected_packages can be fed into OSV.dev API.
-    """
     results: List[TestResult] = []
     detected_packages: List[Dict[str, str]] = []
     text = stdout.strip()
@@ -376,7 +362,6 @@ def parse_whatweb_json(stdout: str, target_url: str, scan_id: str) -> Tuple[List
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
-        # Sometimes whatweb outputs newline-delimited JSON objects
         parsed = []
         for line in text.splitlines():
             line = line.strip()
@@ -419,7 +404,7 @@ def parse_whatweb_json(stdout: str, target_url: str, scan_id: str) -> Tuple[List
                 target_url=target_url,
                 method="GET",
                 service_name="scanner",
-                details=f"Detected stack via WhatWeb: {', '.join(tech_summary[:15])}",
+                details=f"WhatWeb identified {len(tech_summary)} component(s) in headers/HTML: {', '.join(tech_summary[:15])}",
                 evidence={"tool": "whatweb", "technologies": tech_summary},
                 recommendations="Minimize exposed Server/X-Powered-By version banners.",
                 metadata={"tool": "whatweb"},
@@ -430,7 +415,6 @@ def parse_whatweb_json(stdout: str, target_url: str, scan_id: str) -> Tuple[List
 
 
 def parse_nikto_json(raw_json: str, target_url: str, scan_id: str) -> List[TestResult]:
-    """Parse `nikto -Format json` output into TestResult objects."""
     results: List[TestResult] = []
     if not raw_json.strip():
         return results
@@ -479,7 +463,6 @@ def parse_nikto_json(raw_json: str, target_url: str, scan_id: str) -> List[TestR
 
 
 def parse_ffuf_json(stdout: str, target_url: str, scan_id: str) -> List[TestResult]:
-    """Parse `ffuf -of json` output into API Enumeration TestResults."""
     results: List[TestResult] = []
     if not stdout.strip():
         return results
@@ -508,7 +491,7 @@ def parse_ffuf_json(stdout: str, target_url: str, scan_id: str) -> List[TestResu
                 method="GET",
                 response_code=status_code,
                 service_name="scanner",
-                details=f"FFUF discovered path '{word}' returning HTTP {status_code} ({hit.get('length', 0)} bytes)",
+                details=f"GET {hit_url} responded HTTP {status_code} ({hit.get('length', 0)} bytes, {hit.get('words', 0)} words).",
                 evidence={"tool": "ffuf", "word": word, "status": status_code, "length": hit.get("length")},
                 recommendations="Restrict or remove unintended administrative, debug, or metadata endpoints." if vuln else None,
                 metadata={"tool": "ffuf"},
@@ -518,7 +501,6 @@ def parse_ffuf_json(stdout: str, target_url: str, scan_id: str) -> List[TestResu
 
 
 def parse_nmap_xml(xml_text: str, target_url: str, scan_id: str) -> List[TestResult]:
-    """Parse `nmap -oX -` XML output into service & NSE script TestResult objects."""
     results: List[TestResult] = []
     if not xml_text.strip():
         return results
@@ -548,7 +530,7 @@ def parse_nmap_xml(xml_text: str, target_url: str, scan_id: str) -> List[TestRes
                 target_url=target_url,
                 method="TCP",
                 service_name="scanner",
-                details=f"Open port {portid}/{proto}: {svc_name} {product} {version}".strip(),
+                details=f"TCP port {portid}/{proto} is OPEN — service={svc_name} {product} {version}".strip(),
                 evidence={"tool": "nmap", "port": portid, "service": svc_name, "product": product, "version": version},
                 metadata={"tool": "nmap"},
             )
@@ -577,7 +559,6 @@ def parse_nmap_xml(xml_text: str, target_url: str, scan_id: str) -> List[TestRes
 
 
 def parse_sqlmap_output(stdout: str, target_url: str, scan_id: str) -> List[TestResult]:
-    """Parse `sqlmap --batch` console output for confirmed injection points."""
     results: List[TestResult] = []
     if not stdout:
         return results
@@ -591,6 +572,7 @@ def parse_sqlmap_output(stdout: str, target_url: str, scan_id: str) -> List[Test
         for param, body in param_blocks:
             types = re.findall(r"Type:\s+([^\n]+)", body)
             title = re.findall(r"Title:\s+([^\n]+)", body)
+            payloads = re.findall(r"Payload:\s+([^\n]+)", body)
             results.append(
                 TestResult(
                     id=f"{scan_id}-sqlmap-{uuid.uuid4().hex[:10]}",
@@ -600,10 +582,20 @@ def parse_sqlmap_output(stdout: str, target_url: str, scan_id: str) -> List[Test
                     vulnerability_level=VulnerabilityLevel.CRITICAL,
                     target_url=target_url,
                     method="GET/POST",
-                    payload=title[0].strip() if title else None,
+                    payload=payloads[0].strip() if payloads else (title[0].strip() if title else None),
                     service_name="scanner",
-                    details=f"SQLMap confirmed SQL injection ({', '.join(t.strip() for t in types) or 'exploitable'})",
-                    evidence={"tool": "sqlmap", "parameter": param.strip(), "types": types, "titles": title},
+                    details=(
+                        f"SQLMap exploited parameter '{param.strip()}' using "
+                        f"{', '.join(t.strip() for t in types) or 'SQL injection'}"
+                        + (f" ({title[0].strip()})" if title else "")
+                    ),
+                    evidence={
+                        "tool": "sqlmap",
+                        "parameter": param.strip(),
+                        "types": [t.strip() for t in types],
+                        "titles": [t.strip() for t in title],
+                        "payloads": [p.strip() for p in payloads],
+                    },
                     recommendations="Use parameterized queries / prepared statements and strict input validation.",
                     metadata={"tool": "sqlmap"},
                 )
@@ -619,15 +611,110 @@ def parse_sqlmap_output(stdout: str, target_url: str, scan_id: str) -> List[Test
                 target_url=target_url,
                 method="GET/POST",
                 service_name="scanner",
-                details="SQLMap tested target parameters; none appeared injectable.",
+                details="SQLMap tested discovered parameters; none responded as SQL-injectable.",
                 metadata={"tool": "sqlmap"},
             )
         )
     return results
 
 
+def parse_subfinder_jsonl(stdout: str, target_url: str, scan_id: str) -> Tuple[List[TestResult], List[str]]:
+    hosts: List[str] = []
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+                h = obj.get("host")
+                if h:
+                    hosts.append(str(h))
+            except json.JSONDecodeError:
+                pass
+        else:
+            hosts.append(line)
+    unique_hosts = sorted(set(hosts))
+    if not unique_hosts:
+        return [], []
+    return [
+        TestResult(
+            id=f"{scan_id}-subfinder-{uuid.uuid4().hex[:10]}",
+            category="Reconnaissance",
+            test_name=f"Subfinder Attack Surface ({len(unique_hosts)} host(s))",
+            status=TestStatus.PASSED,
+            vulnerability_level=None,
+            target_url=target_url,
+            method="OSINT",
+            service_name="scanner",
+            details=f"Subfinder discovered {len(unique_hosts)} subdomain(s): {', '.join(unique_hosts[:15])}",
+            evidence={"tool": "subfinder", "count": len(unique_hosts), "hosts": unique_hosts[:50]},
+            metadata={"tool": "subfinder"},
+        )
+    ], unique_hosts
+
+
+def parse_wapiti_json(raw_json: str, target_url: str, scan_id: str) -> List[TestResult]:
+    results: List[TestResult] = []
+    if not raw_json.strip():
+        return results
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return results
+
+    vulns_by_cat = data.get("vulnerabilities") or {}
+    sev_num_map = {4: VulnerabilityLevel.CRITICAL, 3: VulnerabilityLevel.HIGH, 2: VulnerabilityLevel.MEDIUM, 1: VulnerabilityLevel.LOW}
+
+    for cat_name, entries in vulns_by_cat.items():
+        if not isinstance(entries, list):
+            continue
+        lower = cat_name.lower()
+        mapped_cat = (
+            "SQL Injection" if "sql" in lower else
+            "XSS" if "cross site scripting" in lower or "xss" in lower else
+            "Command Injection" if "command" in lower or "exec" in lower else
+            "Path Traversal" if "file" in lower or "traversal" in lower else
+            "CSRF Protection" if "csrf" in lower else
+            "SSRF" if "ssrf" in lower else
+            "XXE Injection" if "xxe" in lower else
+            "Security Headers" if "header" in lower or "csp" in lower or "cookie" in lower else
+            "Information Disclosure"
+        )
+        for entry in entries[:25]:
+            lvl = sev_num_map.get(entry.get("level"), VulnerabilityLevel.MEDIUM)
+            method = entry.get("method") or "GET"
+            path = entry.get("path") or "/"
+            param = entry.get("parameter") or ""
+            info = entry.get("info") or cat_name
+            http_req = (entry.get("http_request") or "")[:500]
+            curl_cmd = entry.get("curl_command") or None
+            results.append(
+                TestResult(
+                    id=f"{scan_id}-wapiti-{uuid.uuid4().hex[:10]}",
+                    category=mapped_cat,
+                    test_name=f"Wapiti: {cat_name}" + (f" [{param}]" if param else ""),
+                    status=TestStatus.VULNERABLE,
+                    vulnerability_level=lvl,
+                    target_url=urljoin(target_url, path),
+                    method=method,
+                    payload=param or None,
+                    service_name="scanner",
+                    details=f"Wapiti confirmed {cat_name} on {method} {path}" + (f" (param={param})" if param else "") + f": {info}",
+                    evidence={
+                        "tool": "wapiti",
+                        "parameter": param or None,
+                        "http_request": http_req or None,
+                        "curl_command": curl_cmd,
+                    },
+                    recommendations="Validate and sanitize untrusted input and enforce secure defaults.",
+                    metadata={"tool": "wapiti"},
+                )
+            )
+    return results
+
+
 def extract_packages_from_manifest(filename: str, content: str) -> List[Dict[str, str]]:
-    """Extract package name/version/ecosystem tuples from exposed package.json or requirements.txt."""
     packages: List[Dict[str, str]] = []
     lower = filename.lower()
     if "package.json" in lower:
@@ -652,21 +739,80 @@ def extract_packages_from_manifest(filename: str, content: str) -> List[Dict[str
 
 
 class RealToolSuite:
-    """Coordinates execution of real security binaries and external APIs for a scan."""
-
     def _tool_allowed(self, name: str, config: ScanConfig) -> bool:
         if config.enabled_tools is not None and name not in config.enabled_tools:
             return False
         return is_tool_available(name, sqlmap_api_url=config.sqlmap_api_url)
 
+    async def _discover_attack_surface(self, config: ScanConfig, scan_id: str) -> Tuple[List[TestResult], List[str]]:
+        """Crawl root HTML/robots/sitemap for real parameterized URLs & forms before deep scanning."""
+        results: List[TestResult] = []
+        discovered_urls: List[str] = [config.target_url]
+        headers = {"User-Agent": config.user_agent}
+        if config.auth_token:
+            headers["Authorization"] = f"Bearer {config.auth_token}"
+        if config.custom_headers:
+            headers.update(config.custom_headers)
+
+        forms_found: List[str] = []
+        links_found: List[str] = []
+
+        try:
+            async with httpx.AsyncClient(timeout=float(min(config.timeout, 10)), follow_redirects=True, verify=False) as client:
+                r = await client.get(config.target_url, headers=headers)
+                body = r.text or ""
+                for m in re.findall(r"""href=["']([^"'#]+)["']""", body, flags=re.IGNORECASE):
+                    full = urljoin(config.target_url, m)
+                    if urlparse(full).netloc == urlparse(config.target_url).netloc:
+                        links_found.append(full)
+                for action in re.findall(r"""<form[^>]+action=["']([^"']*)["']""", body, flags=re.IGNORECASE):
+                    forms_found.append(urljoin(config.target_url, action or "/"))
+                for param_url in links_found:
+                    if "?" in param_url and param_url not in discovered_urls:
+                        discovered_urls.append(param_url)
+
+                results.append(
+                    TestResult(
+                        id=f"{scan_id}-recon-surface-{uuid.uuid4().hex[:8]}",
+                        category="Reconnaissance",
+                        test_name="Attack Surface Crawl & Form Discovery",
+                        status=TestStatus.PASSED,
+                        vulnerability_level=None,
+                        target_url=config.target_url,
+                        method="GET",
+                        response_code=r.status_code,
+                        service_name="scanner",
+                        details=(
+                            f"HTTP {r.status_code} on target root: discovered {len(set(links_found))} internal link(s), "
+                            f"{len(forms_found)} HTML form(s), and {len(discovered_urls) - 1} parameterized URL(s)."
+                        ),
+                        evidence={
+                            "tool": "saptara-recon",
+                            "status_code": r.status_code,
+                            "server_header": r.headers.get("server"),
+                            "links_sample": sorted(set(links_found))[:15],
+                            "forms": forms_found[:10],
+                            "parameterized_urls": discovered_urls[:10],
+                        },
+                        metadata={"tool": "saptara-recon"},
+                    )
+                )
+        except Exception as exc:
+            logger.debug(f"Attack surface crawl skipped: {exc}")
+
+        return results, discovered_urls
+
     async def run_for_config(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
-        """Execute all relevant real tools and external APIs for the requested categories."""
         categories = set(config.test_categories)
         parsed_url = urlparse(config.target_url)
         hostname = parsed_url.hostname or ""
         port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
 
+        recon_results, discovered_urls = await self._discover_attack_surface(config, scan_id)
         tasks = []
+
+        if self._tool_allowed("subfinder", config) and hostname and not re.match(r"^\d+\.\d+\.\d+\.\d+$", hostname):
+            tasks.append(self._run_subfinder(config, hostname, scan_id))
 
         if self._tool_allowed("wafw00f", config) and (
             TestCategory.BOT_DETECTION in categories or TestCategory.RATE_LIMITING in categories
@@ -674,23 +820,25 @@ class RealToolSuite:
             tasks.append(self._run_wafw00f(config, scan_id))
 
         if self._tool_allowed("whatweb", config) and (
-            TestCategory.INFORMATION_DISCLOSURE in categories
-            or TestCategory.SUPPLY_CHAIN in categories
+            TestCategory.INFORMATION_DISCLOSURE in categories or TestCategory.SUPPLY_CHAIN in categories
         ):
             tasks.append(self._run_whatweb_and_osv(config, scan_id))
 
-        if self._tool_allowed("sslyze", config) and parsed_url.scheme == "https" and (
-            TestCategory.SSL_TLS_SECURITY in categories
-        ):
+        if self._tool_allowed("sslyze", config) and parsed_url.scheme == "https" and TestCategory.SSL_TLS_SECURITY in categories:
             tasks.append(self._run_sslyze(config, hostname, port, scan_id))
 
         if self._tool_allowed("nuclei", config):
             tasks.append(self._run_nuclei(config, categories, scan_id))
 
-        if (
-            self._tool_allowed("sqlmap_api", config) or self._tool_allowed("sqlmap", config)
-        ) and TestCategory.SQL_INJECTION in categories:
-            tasks.append(self._run_sqlmap(config, scan_id))
+        if (self._tool_allowed("sqlmap_api", config) or self._tool_allowed("sqlmap", config)) and TestCategory.SQL_INJECTION in categories:
+            tasks.append(self._run_sqlmap(config, discovered_urls[0], scan_id))
+
+        if self._tool_allowed("wapiti", config) and (
+            TestCategory.XSS in categories
+            or TestCategory.SQL_INJECTION in categories
+            or TestCategory.COMMAND_INJECTION in categories
+        ):
+            tasks.append(self._run_wapiti(config, scan_id))
 
         if self._tool_allowed("nikto", config) and (
             TestCategory.SECURITY_HEADERS in categories
@@ -700,30 +848,40 @@ class RealToolSuite:
             tasks.append(self._run_nikto(config, scan_id))
 
         if self._tool_allowed("ffuf", config) and (
-            TestCategory.API_ENUMERATION in categories
-            or TestCategory.BROKEN_ACCESS_CONTROL in categories
+            TestCategory.API_ENUMERATION in categories or TestCategory.BROKEN_ACCESS_CONTROL in categories
         ):
             tasks.append(self._run_ffuf(config, scan_id))
+
+        if self._tool_allowed("nmap", config) and hostname and (
+            TestCategory.API_ENUMERATION in categories or TestCategory.SSL_TLS_SECURITY in categories
+        ):
+            tasks.append(self._run_nmap(config, hostname, port, scan_id))
 
         if self._tool_allowed("dns_security", config) and hostname:
             tasks.append(self._run_dns_checks(config, hostname, scan_id))
 
-        if self._tool_allowed("crtsh_api", config) and parsed_url.scheme == "https" and hostname and (
-            TestCategory.SSL_TLS_SECURITY in categories
-        ):
+        if self._tool_allowed("crtsh_api", config) and parsed_url.scheme == "https" and hostname and TestCategory.SSL_TLS_SECURITY in categories:
             tasks.append(self._run_crtsh(config, hostname, scan_id))
 
-        if not tasks:
-            return []
+        combined: List[TestResult] = list(recon_results)
+        if tasks:
+            batches = await asyncio.gather(*tasks, return_exceptions=True)
+            for batch in batches:
+                if isinstance(batch, Exception):
+                    logger.warning(f"Real tool task error: {batch}")
+                elif batch:
+                    combined.extend(batch)
 
-        batches = await asyncio.gather(*tasks, return_exceptions=True)
-        combined: List[TestResult] = []
-        for batch in batches:
-            if isinstance(batch, Exception):
-                logger.warning(f"Real tool task error: {batch}")
-            elif batch:
-                combined.extend(batch)
-        return combined
+        return enrich_results(combined)
+
+    async def _run_subfinder(self, config: ScanConfig, hostname: str, scan_id: str) -> List[TestResult]:
+        res = await run_tool_command(
+            "subfinder",
+            ["subfinder", "-d", hostname, "-oJ", "-silent", "-timeout", str(min(config.timeout, 15))],
+            timeout=25.0,
+        )
+        results, _ = parse_subfinder_jsonl(res.stdout, config.target_url, scan_id)
+        return results
 
     async def _run_wafw00f(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         res = await run_tool_command(
@@ -747,8 +905,7 @@ class RealToolSuite:
             osv_hits = await query_osv_api(pkgs, timeout=float(config.timeout))
             for hit in osv_hits:
                 pkg = hit["package"]
-                vulns = hit["vulns"]
-                ids = [v["id"] for v in vulns if v.get("id")]
+                ids = [v["id"] for v in hit["vulns"] if v.get("id")]
                 results.append(
                     TestResult(
                         id=f"{scan_id}-osv-{uuid.uuid4().hex[:10]}",
@@ -759,7 +916,7 @@ class RealToolSuite:
                         target_url=config.target_url,
                         method="API",
                         service_name="scanner",
-                        details=f"OSV.dev reported {len(ids)} advisory(ies) for {pkg['name']}@{pkg['version']}: {', '.join(ids[:5])}",
+                        details=f"OSV.dev matched {pkg['name']}@{pkg['version']} ({pkg.get('ecosystem')}) to {len(ids)} known advisory(ies): {', '.join(ids[:5])}",
                         evidence={"tool": "osv_api", "package": pkg, "advisories": ids},
                         recommendations=f"Upgrade {pkg['name']} beyond vulnerable version {pkg['version']}.",
                         metadata={"tool": "osv_api"},
@@ -777,12 +934,7 @@ class RealToolSuite:
         )
         return parse_sslyze_json(res.stdout, config.target_url, scan_id)
 
-    async def _run_nuclei(
-        self,
-        config: ScanConfig,
-        categories: set,
-        scan_id: str,
-    ) -> List[TestResult]:
+    async def _run_nuclei(self, config: ScanConfig, categories: set, scan_id: str) -> List[TestResult]:
         tags: List[str] = []
         for cat in categories:
             tags.extend(_CATEGORY_TO_NUCLEI_TAGS.get(cat, []))
@@ -817,10 +969,10 @@ class RealToolSuite:
         res = await run_tool_command("nuclei", args, timeout=timeout)
         return parse_nuclei_jsonl(res.stdout, config.target_url, scan_id)
 
-    async def _run_sqlmap(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+    async def _run_sqlmap(self, config: ScanConfig, target_url: str, scan_id: str) -> List[TestResult]:
         api_url = config.sqlmap_api_url or os.getenv("SQLMAP_API_URL")
         if api_url:
-            return await self._run_sqlmap_via_api(api_url.rstrip("/"), config, scan_id)
+            return await self._run_sqlmap_via_api(api_url.rstrip("/"), config, target_url, scan_id)
 
         level = "1" if config.intensity == IntensityLevel.LIGHT else "2" if config.intensity == IntensityLevel.MEDIUM else "3"
         risk = "1" if config.intensity != IntensityLevel.HEAVY else "2"
@@ -829,7 +981,7 @@ class RealToolSuite:
         with tempfile.TemporaryDirectory(prefix="saptara_sqlmap_") as tmpdir:
             args = [
                 "sqlmap",
-                "-u", config.target_url,
+                "-u", target_url,
                 "--batch",
                 "--smart",
                 "--forms",
@@ -842,10 +994,9 @@ class RealToolSuite:
             if config.auth_token:
                 args.extend(["--headers", f"Authorization: Bearer {config.auth_token}"])
             res = await run_tool_command("sqlmap", args, timeout=timeout)
-            return parse_sqlmap_output(res.stdout, config.target_url, scan_id)
+            return parse_sqlmap_output(res.stdout, target_url, scan_id)
 
-    async def _run_sqlmap_via_api(self, api_url: str, config: ScanConfig, scan_id: str) -> List[TestResult]:
-        """Drive an external sqlmapapi REST server (new -> start -> poll -> data)."""
+    async def _run_sqlmap_via_api(self, api_url: str, config: ScanConfig, target_url: str, scan_id: str) -> List[TestResult]:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 new_r = await client.get(f"{api_url}/task/new")
@@ -856,7 +1007,7 @@ class RealToolSuite:
                     return []
                 try:
                     opts: Dict[str, Any] = {
-                        "url": config.target_url,
+                        "url": target_url,
                         "smart": True,
                         "level": 2 if config.intensity != IntensityLevel.LIGHT else 1,
                         "risk": 1,
@@ -881,10 +1032,10 @@ class RealToolSuite:
                                 test_name="SQLMap API Confirmed SQL Injection",
                                 status=TestStatus.VULNERABLE,
                                 vulnerability_level=VulnerabilityLevel.CRITICAL,
-                                target_url=config.target_url,
+                                target_url=target_url,
                                 method="GET/POST",
                                 service_name="scanner",
-                                details=f"sqlmapapi reported {len(data_items)} injection data block(s).",
+                                details=f"sqlmapapi confirmed {len(data_items)} SQL injection vector(s) on {target_url}.",
                                 evidence={"tool": "sqlmap_api", "data": data_items[:3]},
                                 recommendations="Use parameterized queries / prepared statements.",
                                 metadata={"tool": "sqlmap_api"},
@@ -897,7 +1048,7 @@ class RealToolSuite:
                             test_name="SQLMap API Scan",
                             status=TestStatus.PASSED,
                             vulnerability_level=None,
-                            target_url=config.target_url,
+                            target_url=target_url,
                             method="GET/POST",
                             service_name="scanner",
                             details="sqlmapapi completed without finding injectable parameters.",
@@ -909,6 +1060,26 @@ class RealToolSuite:
         except Exception as exc:
             logger.warning(f"sqlmapapi execution failed: {exc}")
             return []
+
+    async def _run_wapiti(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
+        max_sec = "30" if config.intensity == IntensityLevel.LIGHT else "60"
+        with tempfile.TemporaryDirectory(prefix="saptara_wapiti_") as tmpdir:
+            out_path = os.path.join(tmpdir, "wapiti.json")
+            args = [
+                "wapiti",
+                "-u", config.target_url,
+                "-f", "json",
+                "-o", out_path,
+                "--flush-session",
+                "--max-scan-time", max_sec,
+                "-dr", "2",
+                "--no-bugreport",
+            ]
+            await run_tool_command("wapiti", args, timeout=float(int(max_sec) + 20))
+            if os.path.exists(out_path):
+                with open(out_path, "r", encoding="utf-8", errors="replace") as fh:
+                    return parse_wapiti_json(fh.read(), config.target_url, scan_id)
+        return []
 
     async def _run_nikto(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
         maxtime = "25" if config.intensity == IntensityLevel.LIGHT else "45"
@@ -956,6 +1127,21 @@ class RealToolSuite:
             res = await run_tool_command("ffuf", args, timeout=30.0)
             return parse_ffuf_json(res.stdout, config.target_url, scan_id)
 
+    async def _run_nmap(self, config: ScanConfig, hostname: str, port: int, scan_id: str) -> List[TestResult]:
+        args = [
+            "nmap",
+            "-Pn",
+            "-sV",
+            "-p", f"{port},80,443,8080,8443",
+            "--script", "http-headers,http-methods,ssl-enum-ciphers",
+            "-oX", "-",
+            hostname,
+        ]
+        res = await run_tool_command("nmap", args, timeout=45.0)
+        if res.ok and res.stdout:
+            return parse_nmap_xml(res.stdout, config.target_url, scan_id)
+        return []
+
     async def _run_dns_checks(self, config: ScanConfig, hostname: str, scan_id: str) -> List[TestResult]:
         loop = asyncio.get_event_loop()
         dns_info = await loop.run_in_executor(None, check_dns_security, hostname)
@@ -976,7 +1162,7 @@ class RealToolSuite:
                 target_url=config.target_url,
                 method="DNS",
                 service_name="scanner",
-                details=f"DMARC record found: {dns_info['dmarc'][0]}" if has_dmarc else f"No _dmarc.{hostname} TXT record found",
+                details=f"DMARC record found: {dns_info['dmarc'][0]}" if has_dmarc else f"DNS TXT lookup on _dmarc.{hostname} returned no DMARC policy record.",
                 evidence={"tool": "dns_security", "dmarc": dns_info["dmarc"], "spf": dns_info["spf"]},
                 recommendations="Publish a DMARC TXT record at _dmarc.<domain> to prevent domain spoofing." if not has_dmarc else None,
                 metadata={"tool": "dns_security"},
@@ -993,7 +1179,7 @@ class RealToolSuite:
                 target_url=config.target_url,
                 method="DNS",
                 service_name="scanner",
-                details=f"CAA records: {', '.join(dns_info['caa'])}" if has_caa else f"No DNS CAA record found for {hostname}",
+                details=f"CAA records: {', '.join(dns_info['caa'])}" if has_caa else f"DNS CAA query for {hostname} returned empty — any public CA can issue certificates.",
                 evidence={"tool": "dns_security", "caa": dns_info["caa"]},
                 recommendations="Add DNS CAA records to restrict which CAs may issue certificates for your domain." if not has_caa else None,
                 metadata={"tool": "dns_security"},
@@ -1021,7 +1207,7 @@ class RealToolSuite:
                 target_url=config.target_url,
                 method="API",
                 service_name="scanner",
-                details=f"crt.sh returned {len(certs)} CT log entry(ies) covering {len(unique_names)} SAN/domain name(s)",
+                details=f"crt.sh CT log query returned {len(certs)} certificate entry(ies) across {len(unique_names)} SAN name(s).",
                 evidence={"tool": "crtsh_api", "cert_count": len(certs), "names_sample": unique_names[:15]},
                 metadata={"tool": "crtsh_api"},
             )

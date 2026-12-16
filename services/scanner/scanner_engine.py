@@ -17,7 +17,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig, ScanMode, TestResult, TestStatus, VulnerabilityLevel, TestCategory
-from shared.utils import get_logger, SecurityHTTPClient, query_osv_api
+from shared.utils import get_logger, SecurityHTTPClient, query_osv_api, enrich_results
 from .payloads import PayloadDatabase
 from .tool_integrations import RealToolSuite, extract_packages_from_manifest
 
@@ -46,7 +46,7 @@ class ScannerEngine:
                 return []
 
         if config.scan_mode == ScanMode.TOOLS_ONLY:
-            results = await self.real_tools.run_for_config(config, scan_id)
+            results = enrich_results(await self.real_tools.run_for_config(config, scan_id))
             logger.info(f"Scan {scan_id} (tools_only) completed — {len(results)} results")
             return results
 
@@ -56,7 +56,7 @@ class ScannerEngine:
             gathered = await asyncio.gather(tool_task, *builtin_tasks)
             tool_results = gathered[0] or []
             category_results = gathered[1:]
-            results = list(tool_results) + [r for batch in category_results for r in batch]
+            results = enrich_results(list(tool_results) + [r for batch in category_results for r in batch])
             logger.info(
                 f"Scan {scan_id} (hybrid) completed — {len(tool_results)} real-tool + "
                 f"{len(results) - len(tool_results)} built-in results"
@@ -66,7 +66,7 @@ class ScannerEngine:
         category_results = await asyncio.gather(
             *[_run_category(c) for c in config.test_categories]
         )
-        results = [r for batch in category_results for r in batch]
+        results = enrich_results([r for batch in category_results for r in batch])
         logger.info(f"Scan {scan_id} (payloads_only) completed — {len(results)} results")
         return results
 

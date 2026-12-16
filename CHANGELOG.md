@@ -5,14 +5,21 @@ All notable changes to **SAPTARA** are documented in this file.
 ## [2.0.0] - 2026-12-16
 
 ### Added
-- **Real Security Tools & Threat-Intel API Engine** (`shared/utils/tool_runner.py`, `services/scanner/tool_integrations.py`):
+- **Full-Scale VAPT Engine & Real Security Tools** (`shared/utils/tool_runner.py`, `services/scanner/tool_integrations.py`, `shared/utils/vapt_standards.py`, `shared/utils/vapt_report.py`):
+  - **Attack Surface Recon**: **Subfinder** subdomain discovery + HTML form/link/parameter crawling + **Nmap** service/NSE checks
   - **Nuclei** (`-jsonl`) template scanning mapped to OWASP 2025 categories
   - **SQLMap** CLI & **sqlmapapi** REST integration (`SQLMAP_API_URL` / `sqlmap_api_url`)
+  - **Wapiti** (`-dr 2`) black-box scanning with captured HTTP request/curl proof
   - **SSLyze** JSON analysis for weak TLS protocols, Heartbleed, CCS Injection, and ROBOT
   - **WafW00f** WAF & bot-mitigation fingerprinting in both Scanner and Validator
   - **WhatWeb** technology fingerprinting chained into **OSV.dev** (`api.osv.dev/v1/querybatch`) live CVE/GHSA lookup
-  - **Nikto**, **FFUF**, and **Nmap** structured output integrations
+  - **Nikto** and **FFUF** structured output integrations
   - **crt.sh** Certificate Transparency API & **dnspython** SPF/DMARC/CAA DNS security checks
+- **Exact Behavior & Proof Visibility**:
+  - Automatic **OWASP 2025**, **CWE**, **CVSS v3.1**, and VAPT phase enrichment across Scanner, Simulator, and Validator
+  - CLI (`saptara results`) and Dashboard (`/scan/[id]/results`) display exact observed behavior, HTTP method/URL/status, probes, captured evidence, and remediation rather than severity levels alone
+- **Multi-Format VAPT Report Exports**:
+  - `GET /orchestration/{id}/report?format=html|markdown|sarif|json`, Dashboard export buttons, and `saptara results <id> -f html|markdown|sarif|json`
 - **Scan Execution Modes** (`ScanMode`: `hybrid`, `tools_only`, `payloads_only`) and `enabled_tools` filtering on `ScanConfig`.
 - **Tool Discovery API & CLI**: `GET /tools` on Scanner & Orchestrator, `GET /api/tools` in Dashboard, and `saptara tools` + `--mode`/`--tools`/`--version` flags in `cli.py`.
 - **Next.js 14 Web Dashboard** (`dashboard/` on port `3001`) with scan launcher, live pipeline status, results explorer, history, targets, and tool readiness view.
