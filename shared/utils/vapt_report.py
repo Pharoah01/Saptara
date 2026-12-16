@@ -5,6 +5,7 @@ import json
 from typing import Any, Dict, List
 
 from .vapt_standards import compute_vapt_summary
+from .vapt_advisory import build_vapt_advisory_program
 
 
 def _collect_results(orchestration: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -68,6 +69,25 @@ def generate_markdown_report(orchestration: Dict[str, Any]) -> str:
             if r.get("recommendations"):
                 lines.append(f"- **Remediation:** {r.get('recommendations')}")
             lines.append("")
+
+    advisory = build_vapt_advisory_program(orchestration)
+    lines.extend(["## VAPT Security Advisory & Hardening Roadmap", ""])
+    if not advisory["advisories"]:
+        lines.append("_All evaluated security controls met baseline expectations._")
+    else:
+        for adv in advisory["advisories"]:
+            lines.extend([
+                f"### [{adv['priority']} · {adv['sla']}] {adv['title']}",
+                f"- **Occurrences:** {adv['occurrences']} | **CWE:** {adv.get('cwe') or '—'} | **Max CVSS:** `{adv['max_cvss']}`",
+                f"- **Root Cause:** {adv['root_cause']}",
+                f"- **Business Impact:** {adv['business_impact']}",
+                "- **Remediation Steps:**",
+            ])
+            for step in adv["remediation_steps"]:
+                lines.append(f"  1. {step}")
+            if adv.get("hardening_snippet"):
+                lines.extend(["- **Hardening Example:**", "  ```", f"  {adv['hardening_snippet']}", "  ```"])
+            lines.extend([f"- **Retest Verification:** {adv['verification_steps']}", ""])
 
     return "\n".join(lines)
 
@@ -144,6 +164,17 @@ def generate_html_report(orchestration: Dict[str, Any]) -> str:
   </div>
   <h2>Findings &amp; Proof ({len(issues)})</h2>
   {''.join(rows_html) if rows_html else '<p>No vulnerabilities or failed checks recorded.</p>'}
+  {''.join([
+      '<h2>VAPT Security Advisory &amp; Hardening Roadmap</h2>',
+      *(
+          f'<div class="finding"><div class="finding-head"><span class="badge sev-{html.escape(a["severity"])}">{html.escape(a["priority"])} · {html.escape(a["sla"])}</span><strong>{html.escape(a["title"])}</strong><span class="meta">{a["occurrences"]} finding(s) · {html.escape(str(a.get("cwe") or ""))}</span></div><p><strong>Root Cause:</strong> {html.escape(a["root_cause"])}</p><p><strong>Impact:</strong> {html.escape(a["business_impact"])}</p><ul>'
+          + ''.join(f'<li>{html.escape(s)}</li>' for s in a['remediation_steps'])
+          + '</ul>'
+          + (f'<pre>{html.escape(a["hardening_snippet"])}</pre>' if a.get('hardening_snippet') else '')
+          + f'<p class="rec"><strong>Verification:</strong> {html.escape(a["verification_steps"])}</p></div>'
+          for a in build_vapt_advisory_program(orchestration)["advisories"]
+      )
+  ])}
 </body>
 </html>"""
 

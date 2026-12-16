@@ -1332,4 +1332,34 @@ class SimulatorEngine:
                     "Verify file ownership server-side on every download; use signed short-lived URLs",
                 ))
 
+            biz_probes = [
+                ("/api/orders/", {"item_id": 1, "quantity": -5, "price": 0.01}, "Negative quantity / price tampering"),
+                ("/api/cart/checkout/", {"step": "complete", "payment_verified": True, "total": 0}, "Checkout step-skip / price bypass"),
+            ]
+            for ep, body, label in biz_probes:
+                t0 = time.time()
+                resp = None
+                try:
+                    resp = await client.make_async_request("POST", ep, json_body=body)
+                    elapsed = time.time() - t0
+                    code = getattr(resp, "status", 0)
+                    rbody = getattr(resp, "text_content", "").lower()
+                    if code in (200, 201) and any(k in rbody for k in ("success", "confirmed", "order_id", "completed")):
+                        st, lvl = TestStatus.VULNERABLE, VulnerabilityLevel.HIGH
+                        detail = f"Business logic flaw: {label} accepted on POST {ep} (HTTP {code})."
+                    else:
+                        st, lvl = TestStatus.PASSED, None
+                        detail = f"{label} rejected or not exposed on POST {ep} (HTTP {code})."
+                except Exception as e:
+                    elapsed, st, lvl, detail = 0.0, TestStatus.ERROR, None, str(e)
+                results.append(self._result(
+                    simulation_id, "bizlogic",
+                    "Broken Access Control",
+                    f"Business Logic: {label}",
+                    st, urljoin(config.target_url, ep), "POST",
+                    lvl, str(body), getattr(resp, "status", None) if resp else None,
+                    elapsed, detail,
+                    "Calculate totals and enforce workflow state transitions strictly server-side.",
+                ))
+
         return results

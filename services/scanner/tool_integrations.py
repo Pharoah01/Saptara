@@ -756,6 +756,7 @@ class RealToolSuite:
 
         forms_found: List[str] = []
         links_found: List[str] = []
+        openapi_endpoints: List[Tuple[str, str, List[str]]] = []
 
         try:
             async with httpx.AsyncClient(timeout=float(min(config.timeout, 10)), follow_redirects=True, verify=False) as client:
@@ -771,11 +772,25 @@ class RealToolSuite:
                     if "?" in param_url and param_url not in discovered_urls:
                         discovered_urls.append(param_url)
 
+                from .vapt_modules import parse_openapi_spec
+                for spec_path in ("/openapi.json", "/swagger.json", "/v3/api-docs"):
+                    try:
+                        sr = await client.get(urljoin(config.target_url, spec_path), headers=headers)
+                        if sr.status_code == 200 and '"paths"' in sr.text:
+                            openapi_endpoints.extend(parse_openapi_spec(sr.text))
+                            for ep, param, _ in openapi_endpoints[:10]:
+                                candidate = urljoin(config.target_url, f"{ep}?{param}=1")
+                                if candidate not in discovered_urls:
+                                    discovered_urls.append(candidate)
+                            break
+                    except Exception:
+                        pass
+
                 results.append(
                     TestResult(
                         id=f"{scan_id}-recon-surface-{uuid.uuid4().hex[:8]}",
                         category="Reconnaissance",
-                        test_name="Attack Surface Crawl & Form Discovery",
+                        test_name="Attack Surface Crawl & Schema Discovery",
                         status=TestStatus.PASSED,
                         vulnerability_level=None,
                         target_url=config.target_url,
@@ -784,7 +799,8 @@ class RealToolSuite:
                         service_name="scanner",
                         details=(
                             f"HTTP {r.status_code} on target root: discovered {len(set(links_found))} internal link(s), "
-                            f"{len(forms_found)} HTML form(s), and {len(discovered_urls) - 1} parameterized URL(s)."
+                            f"{len(forms_found)} HTML form(s), {len(openapi_endpoints)} OpenAPI route(s), "
+                            f"and {len(discovered_urls) - 1} parameterized URL(s)."
                         ),
                         evidence={
                             "tool": "saptara-recon",
@@ -792,6 +808,7 @@ class RealToolSuite:
                             "server_header": r.headers.get("server"),
                             "links_sample": sorted(set(links_found))[:15],
                             "forms": forms_found[:10],
+                            "openapi_routes": [e[0] for e in openapi_endpoints[:15]],
                             "parameterized_urls": discovered_urls[:10],
                         },
                         metadata={"tool": "saptara-recon"},

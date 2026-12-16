@@ -26,6 +26,7 @@ from shared.utils import (
     get_logger,
     discover_tools,
     compute_vapt_summary,
+    build_vapt_advisory_program,
     generate_html_report,
     generate_markdown_report,
     generate_sarif_report,
@@ -201,7 +202,19 @@ async def get_orchestration_results(orchestration_id: str):
     if orchestration_id not in orchestration_cache:
         raise HTTPException(status_code=404, detail="Orchestration not found")
     rec = orchestration_cache[orchestration_id]
-    return {**rec, "vapt_summary": compute_vapt_summary(rec)}
+    return {
+        **rec,
+        "vapt_summary": compute_vapt_summary(rec),
+        "advisory_program": build_vapt_advisory_program(rec),
+    }
+
+
+@app.get("/orchestration/{orchestration_id}/advisory", dependencies=[Depends(verify_api_key)])
+async def get_orchestration_advisory(orchestration_id: str):
+    if orchestration_id not in orchestration_cache:
+        raise HTTPException(status_code=404, detail="Orchestration not found")
+    rec = orchestration_cache[orchestration_id]
+    return build_vapt_advisory_program(rec)
 
 
 @app.get("/orchestration/{orchestration_id}/report", dependencies=[Depends(verify_api_key)])
@@ -218,7 +231,11 @@ async def get_orchestration_report(
         return PlainTextResponse(content=generate_markdown_report(rec), media_type="text/markdown")
     if format == "sarif":
         return JSONResponse(content=generate_sarif_report(rec))
-    return JSONResponse(content={**rec, "vapt_summary": compute_vapt_summary(rec)})
+    return JSONResponse(content={
+        **rec,
+        "vapt_summary": compute_vapt_summary(rec),
+        "advisory_program": build_vapt_advisory_program(rec),
+    })
 
 
 @app.delete("/orchestration/{orchestration_id}", dependencies=[Depends(verify_api_key)])
@@ -481,11 +498,11 @@ def _findings_to_scenarios(findings: list) -> list:
     advanced_triggers = {
         "sql_injection", "authentication_bypass", "command_injection",
         "xxe_injection", "ssrf", "idor", "broken_access_control",
-        "auth_flow_testing",
+        "auth_flow_testing", "ssti", "nosql_injection", "deserialization",
     }
     pentest_triggers = {
         "file_upload_security", "cors_misconfiguration", "path_traversal",
-        "api_security",
+        "api_security", "http_smuggling", "cache_poisoning",
     }
 
     if categories & advanced_triggers:

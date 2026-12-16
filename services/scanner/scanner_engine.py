@@ -20,6 +20,7 @@ from shared.models import ScanConfig, ScanMode, TestResult, TestStatus, Vulnerab
 from shared.utils import get_logger, SecurityHTTPClient, query_osv_api, enrich_results
 from .payloads import PayloadDatabase
 from .tool_integrations import RealToolSuite, extract_packages_from_manifest
+from . import vapt_modules
 
 logger = get_logger(__name__)
 
@@ -94,6 +95,16 @@ class ScannerEngine:
             TestCategory.AUTH_FLOW_TESTING: self._test_auth_flows,
             TestCategory.SUPPLY_CHAIN: self._test_supply_chain,
             TestCategory.ERROR_HANDLING: self._test_error_handling,
+            TestCategory.SSTI: vapt_modules.scan_ssti,
+            TestCategory.NOSQL_INJECTION: vapt_modules.scan_nosql_injection,
+            TestCategory.CRLF_INJECTION: vapt_modules.scan_crlf_injection,
+            TestCategory.CACHE_POISONING: vapt_modules.scan_cache_poisoning,
+            TestCategory.DESERIALIZATION: vapt_modules.scan_deserialization,
+            TestCategory.JS_SECRETS: vapt_modules.scan_js_secrets,
+            TestCategory.SUBDOMAIN_TAKEOVER: vapt_modules.scan_subdomain_takeover,
+            TestCategory.CLOUD_STORAGE: vapt_modules.scan_cloud_storage,
+            TestCategory.WEBSOCKET_SECURITY: vapt_modules.scan_websocket_security,
+            TestCategory.HTTP_SMUGGLING: vapt_modules.scan_http_smuggling,
         }
         fn = category_map.get(category)
         if fn:

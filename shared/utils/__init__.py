@@ -16,6 +16,7 @@ from .tool_runner import (
 )
 from .vapt_standards import enrich_test_result, enrich_results, compute_vapt_summary
 from .vapt_report import generate_markdown_report, generate_html_report, generate_sarif_report
+from .vapt_advisory import build_vapt_advisory_program
 
 __all__ = [
     'get_logger',
@@ -36,4 +37,5 @@ __all__ = [
     'generate_markdown_report',
     'generate_html_report',
     'generate_sarif_report',
+    'build_vapt_advisory_program',
 ]

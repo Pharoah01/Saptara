@@ -23,7 +23,7 @@ export default function SettingsPage() {
           </div>
           <div className="flex justify-between py-2 border-b border-[var(--color-border)]">
             <span className="text-[var(--color-text-secondary)]">Categories</span>
-            <span className="data-mono text-[var(--color-text)]">22</span>
+            <span className="data-mono text-[var(--color-text)]">32</span>
           </div>
           <div className="flex justify-between py-2 border-b border-[var(--color-border)]">
             <span className="text-[var(--color-text-secondary)]">OWASP</span>

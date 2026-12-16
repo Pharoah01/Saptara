@@ -446,9 +446,24 @@ class ValidatorEngine:
                         else:
                             missing_headers.append(f"{header} (weak value)")
                 
+                csp_val = headers.get('Content-Security-Policy') or headers.get('content-security-policy') or ''
+                csp_weaknesses = []
+                if csp_val:
+                    low_csp = csp_val.lower()
+                    if "'unsafe-inline'" in low_csp:
+                        csp_weaknesses.append("'unsafe-inline'")
+                    if "'unsafe-eval'" in low_csp:
+                        csp_weaknesses.append("'unsafe-eval'")
+                    if "frame-ancestors" not in low_csp:
+                        csp_weaknesses.append("missing frame-ancestors")
+                    if "object-src" not in low_csp:
+                        csp_weaknesses.append("missing object-src")
+                    if csp_weaknesses:
+                        missing_headers.append(f"CSP weak directives ({', '.join(csp_weaknesses)})")
+
                 if not missing_headers:
                     status = TestStatus.PASSED
-                    details = f"All security headers present: {', '.join(present_headers)}"
+                    details = f"All security headers present and CSP strict: {', '.join(present_headers)}"
                 else:
                     status = TestStatus.FAILED
                     details = f"Missing/weak headers: {', '.join(missing_headers)}"

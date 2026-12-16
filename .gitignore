@@ -113,3 +113,4 @@ dashboard/.env.local
 !dashboard/src/lib/
 !dashboard/src/app/api/orchestration/*/report/
 *.tsbuildinfo
+VAPT_IMPLEMENTATION_GUIDE.md

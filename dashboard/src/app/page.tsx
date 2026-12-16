@@ -18,7 +18,7 @@ export default function DashboardPage() {
       <div>
         <h1 className="text-lg font-semibold">Dashboard</h1>
         <p className="text-sm text-[var(--color-text-muted)] mt-0.5">
-          {scans?.length || 0} scans · {active} active · 22 categories
+          {scans?.length || 0} scans · {active} active · 32 VAPT categories
         </p>
       </div>
 

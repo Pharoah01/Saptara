@@ -75,12 +75,13 @@ SEVERITY_COLORS = {
 
 ALL_CATEGORIES = [
     "sql_injection", "xss", "command_injection", "xxe_injection",
+    "ssti", "nosql_injection", "crlf_injection",
     "authentication_bypass", "api_enumeration", "idor", "broken_access_control",
-    "ssl_tls_security", "information_disclosure",
-    "security_headers", "cors_misconfiguration",
-    "rate_limiting", "csrf_protection", "auth_flow_testing",
-    "file_upload_security", "ssrf",
-    "api_security", "supply_chain", "error_handling",
+    "ssl_tls_security", "information_disclosure", "js_secrets",
+    "security_headers", "cors_misconfiguration", "cache_poisoning", "subdomain_takeover",
+    "rate_limiting", "csrf_protection", "auth_flow_testing", "websocket_security",
+    "file_upload_security", "deserialization", "cloud_storage", "ssrf",
+    "api_security", "http_smuggling", "supply_chain", "error_handling",
     "path_traversal", "bot_detection",
 ]
 
@@ -272,7 +273,7 @@ def scan(ctx, target, intensity, mode, tools, sqlmap_api_url, categories, wait):
 
     \b
     Pipeline stages:
-      [1] Scanner   — 22-category OWASP 2025 scan (real tools/APIs + probes)
+      [1] Scanner   — 32-category OWASP 2025 VAPT scan (real tools/APIs + probes)
       [2] Simulator — multi-step exploit confirmation
       [3] Validator — security defence verification
 
@@ -497,6 +498,57 @@ def results(ctx, orchestration_id, format, save):
 
     except Exception as e:
         console.print(f"  [red][!] Error: {e}[/red]")
+
+
+@cli.command()
+@click.argument("orchestration_id")
+@click.pass_context
+def advisory(ctx, orchestration_id):
+    """Display the VAPT Security Advisory & Hardening Program for a scan."""
+    _print_banner()
+    url = ctx.obj["orchestrator_url"]
+    headers = auth_headers(ctx)
+    try:
+        resp = httpx.get(f"{url}/orchestration/{orchestration_id}/advisory", headers=headers, timeout=10.0)
+        if resp.status_code != 200:
+            console.print(f"  [red][!] HTTP {resp.status_code}: {resp.text}[/red]")
+            return
+        adv_prog = resp.json()
+        _display_advisory_program(adv_prog)
+    except Exception as e:
+        console.print(f"  [red][!] Error: {e}[/red]")
+
+
+def _display_advisory_program(adv_prog: Dict[str, Any]):
+    console.print()
+    console.print(Rule("[bold]VAPT Security Advisory & Hardening Program[/bold]"))
+    console.print(
+        f"  Advisories: {adv_prog.get('total_advisories', 0)}  "
+        f"([red]P0: {adv_prog.get('p0_immediate', 0)}[/red] · "
+        f"[yellow]P1: {adv_prog.get('p1_urgent', 0)}[/yellow] · "
+        f"P2: {adv_prog.get('p2_planned', 0)} · P3: {adv_prog.get('p3_hardening', 0)})"
+    )
+
+    for ctrl in adv_prog.get("strategic_controls", []):
+        st = "[red]ACTION REQUIRED[/red]" if ctrl.get("status") == "ACTION_REQUIRED" else "[green]BASELINE OK[/green]"
+        console.print(f"  • {ctrl.get('domain')}: {st} — [dim]{ctrl.get('guidance')}[/dim]")
+
+    for adv in adv_prog.get("advisories", []):
+        steps_txt = "\n".join(f"  {i}. {s}" for i, s in enumerate(adv.get("remediation_steps", []), 1))
+        lines = [
+            f"[bold]Root Cause    :[/bold] {adv.get('root_cause')}",
+            f"[bold]Impact        :[/bold] {adv.get('business_impact')}",
+            f"[bold]Remediation   :[/bold]\n{steps_txt}",
+        ]
+        if adv.get("hardening_snippet"):
+            lines.append(f"[bold]Hardening     :[/bold] [cyan]{adv.get('hardening_snippet')}[/cyan]")
+        lines.append(f"[bold]Verification  :[/bold] [green]{adv.get('verification_steps')}[/green]")
+        console.print(Panel(
+            "\n".join(lines),
+            title=f"[{adv.get('priority')} · {adv.get('sla')}] {adv.get('title')} ({adv.get('occurrences')}x)",
+            border_style="red" if adv.get("priority") == "P0" else "yellow" if adv.get("priority") == "P1" else "blue",
+            padding=(0, 1),
+        ))
 
 
 #--- cancel ---
@@ -779,6 +831,8 @@ def _display_results_table(data: Dict[str, Any]):
     console.print(f"  Vulnerable       : [red]{total_vulns}[/red]")
     console.print(f"  Failed checks    : [yellow]{total_failed}[/yellow]")
     console.print(f"  Completed at     : {_now_ist()}")
+    if data.get("advisory_program"):
+        _display_advisory_program(data["advisory_program"])
     console.print(f"  [dim](Export full VAPT reports with: saptara results <id> -f html|markdown|sarif)[/dim]")
 
 

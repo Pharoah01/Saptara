@@ -17,8 +17,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from shared.models import ScanConfig, ScanMode, TestCategory, TestResult, TestStatus, VulnerabilityLevel
 from shared.utils.tool_runner import discover_tools, is_tool_available
 from shared.utils.vapt_standards import compute_vapt_summary, enrich_test_result
+from shared.utils.vapt_advisory import build_vapt_advisory_program
 from shared.utils.vapt_report import generate_html_report, generate_markdown_report, generate_sarif_report
 from services.scanner.scanner_engine import ScannerEngine
+from services.scanner.vapt_modules import (
+    analyze_bucket_response,
+    analyze_cache_poisoning_response,
+    analyze_crlf_response,
+    analyze_deserialization_indicators,
+    analyze_js_bundle,
+    analyze_nosql_response,
+    analyze_ssti_response,
+    analyze_takeover_candidate,
+    extract_cloud_buckets,
+    parse_openapi_spec,
+)
 from services.scanner.tool_integrations import (
     extract_packages_from_manifest,
     parse_ffuf_json,
@@ -69,11 +82,11 @@ class TestV2VersionAndAlignment:
         pkg = json.loads((ROOT / "dashboard" / "package.json").read_text(encoding="utf-8"))
         assert pkg["version"] == "2.0.0"
 
-    def test_cli_covers_all_22_categories(self):
+    def test_cli_covers_all_32_categories(self):
         import cli
 
         expected = {c.value for c in TestCategory}
-        assert len(expected) == 22
+        assert len(expected) == 32
         assert set(cli.ALL_CATEGORIES) == expected
         assert "v2.0.0" in cli.BANNER
 
@@ -252,8 +265,51 @@ class TestRealToolParsers:
         html_doc = generate_html_report(orch)
         sarif = generate_sarif_report(orch)
         assert "CWE-89" in md and "PostgreSQL syntax error" in md
+        assert "VAPT Security Advisory & Hardening Roadmap" in md
         assert "<html" in html_doc and "SAPTARA v2.0.0" in html_doc
         assert sarif["version"] == "2.1.0" and len(sarif["runs"][0]["results"]) == 1
+
+        adv = build_vapt_advisory_program(orch)
+        assert adv["total_advisories"] == 1
+        assert adv["p0_immediate"] == 1
+        assert adv["advisories"][0]["cwe"] == "CWE-89"
+        assert len(adv["advisories"][0]["remediation_steps"]) >= 1
+
+    def test_vapt_modules_analyzers(self):
+        class Resp:
+            def __init__(self, status=200, text="", headers=None):
+                self.status = status
+                self.text_content = text
+                self.headers = headers or {}
+
+        st, lvl, _ = analyze_ssti_response(Resp(200, "Result: 49"), "{{7*7}}", "49")
+        assert st == TestStatus.VULNERABLE and lvl == VulnerabilityLevel.CRITICAL
+        st_safe, _, _ = analyze_ssti_response(Resp(200, "Echo: {{7*7}} 49"), "{{7*7}}", "49")
+        assert st_safe == TestStatus.PASSED
+
+        st_nosql, lvl_nosql, _ = analyze_nosql_response(Resp(200, "x" * 100), 401, 10, "NoSQL $ne")
+        assert st_nosql == TestStatus.VULNERABLE and lvl_nosql == VulnerabilityLevel.CRITICAL
+
+        st_crlf, _, _ = analyze_crlf_response(Resp(302, "", {"X-Saptara-CRLF": "injected"}))
+        assert st_crlf == TestStatus.VULNERABLE
+
+        st_cache, _, _ = analyze_cache_poisoning_response(Resp(200, "https://canary.test", {"X-Cache": "HIT"}), "canary.test", "X-Forwarded-Host")
+        assert st_cache == TestStatus.VULNERABLE
+
+        st_deser, _, _, hits = analyze_deserialization_indicators(Resp(200, "rO0ABXNyABFqYXZh"), "/api/session")
+        assert st_deser == TestStatus.VULNERABLE and hits
+
+        secrets, api_paths = analyze_js_bundle("https://example.com/app.js", 'const k="AKIA1234567890ABCDEF"; fetch("/api/v2/admin")')
+        assert len(secrets) == 1 and "/api/v2/admin" in api_paths
+
+        assert analyze_takeover_candidate("sub.example.com", "sub.s3.amazonaws.com", 404, "NoSuchBucket") is not None
+        buckets = extract_cloud_buckets("https://mybucket.s3.amazonaws.com/logo.png")
+        assert len(buckets) == 1
+        st_b, lvl_b, _ = analyze_bucket_response(buckets[0], 200, "<ListBucketResult><Name>mybucket</Name></ListBucketResult>")
+        assert st_b == TestStatus.VULNERABLE and lvl_b == VulnerabilityLevel.CRITICAL
+
+        specs = parse_openapi_spec(json.dumps({"paths": {"/api/items": {"get": {"parameters": [{"name": "id"}]}}}}))
+        assert specs == [("/api/items", "id", ["GET"])]
 
 
 class TestScannerToolsOnlyMode:

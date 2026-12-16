@@ -37,11 +37,19 @@ class TestCategory(str, Enum):
     API_SECURITY = "api_security"
     # A03:2025 Software Supply Chain Failures (NEW)
     SUPPLY_CHAIN = "supply_chain"
-    # A10:2025 Mishandling of Exceptional Conditions (NEW)
     ERROR_HANDLING = "error_handling"
-    # Other
     PATH_TRAVERSAL = "path_traversal"
     BOT_DETECTION = "bot_detection"
+    SSTI = "ssti"
+    NOSQL_INJECTION = "nosql_injection"
+    CRLF_INJECTION = "crlf_injection"
+    CACHE_POISONING = "cache_poisoning"
+    DESERIALIZATION = "deserialization"
+    JS_SECRETS = "js_secrets"
+    SUBDOMAIN_TAKEOVER = "subdomain_takeover"
+    CLOUD_STORAGE = "cloud_storage"
+    WEBSOCKET_SECURITY = "websocket_security"
+    HTTP_SMUGGLING = "http_smuggling"
 
 
 class IntensityLevel(str, Enum):
