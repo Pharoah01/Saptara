@@ -43,7 +43,7 @@ BANNER = r"""
 |____/_/   \_\_|    |_/_/   \_\_| \_\/_/   \_\
 
   Automated Web Application Vulnerability Assessment Framework
-  Scanner  →  Simulator  →  Validator  |  v1.0.0
+  Scanner  →  Simulator  →  Validator  |  v2.0.0
 """
 
 STAGE_COLORS = {
@@ -74,11 +74,14 @@ SEVERITY_COLORS = {
 }
 
 ALL_CATEGORIES = [
-    "sql_injection", "xss", "path_traversal", "security_headers",
-    "authentication_bypass", "rate_limiting", "bot_detection",
-    "information_disclosure", "csrf_protection", "ssl_tls_security",
-    "cors_misconfiguration", "file_upload_security",
-    "command_injection", "xxe_injection", "ssrf", "idor", "api_enumeration",
+    "sql_injection", "xss", "command_injection", "xxe_injection",
+    "authentication_bypass", "api_enumeration", "idor", "broken_access_control",
+    "ssl_tls_security", "information_disclosure",
+    "security_headers", "cors_misconfiguration",
+    "rate_limiting", "csrf_protection", "auth_flow_testing",
+    "file_upload_security", "ssrf",
+    "api_security", "supply_chain", "error_handling",
+    "path_traversal", "bot_detection",
 ]
 
 
@@ -115,6 +118,7 @@ def _save_results(data: dict) -> str:
 #--- CLI group ---
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.version_option("2.0.0", "-V", "--version", prog_name="saptara")
 @click.option("--orchestrator-url", default=DEFAULT_ORCHESTRATOR_URL,
               metavar="URL",
               help=f"Orchestrator URL  [default: {DEFAULT_ORCHESTRATOR_URL}]")
@@ -203,6 +207,45 @@ def health(ctx):
         console.print(f"  [red][!] Error: {e}[/red]")
 
 
+#--- tools ---
+
+@cli.command()
+@click.pass_context
+def tools(ctx):
+    """List real security tools and external API integrations."""
+    _print_banner()
+    url = ctx.obj["orchestrator_url"]
+    key = ctx.obj.get("api_key", "")
+    tools_data = None
+
+    if key:
+        try:
+            resp = httpx.get(f"{url}/tools", headers={"X-API-Key": key}, timeout=5.0)
+            if resp.status_code == 200:
+                tools_data = resp.json().get("tools")
+        except Exception:
+            pass
+
+    if tools_data is None:
+        from shared.utils.tool_runner import discover_tools
+        tools_data = discover_tools()
+        console.print(Rule("[bold]Real Security Tools & APIs[/bold]  [dim](local probe)[/dim]"))
+    else:
+        console.print(Rule("[bold]Real Security Tools & APIs[/bold]  [dim](scanner service)[/dim]"))
+
+    table = Table(box=box.SIMPLE_HEAD, show_edge=False, padding=(0, 2))
+    table.add_column("TOOL", style="bold white", width=15)
+    table.add_column("KIND", style="dim", width=9)
+    table.add_column("STATUS", width=13)
+    table.add_column("DESCRIPTION")
+
+    for name, info in tools_data.items():
+        avail = "[green]AVAILABLE[/green]" if info.get("available") else "[dim]MISSING[/dim]"
+        table.add_row(name, info.get("kind", "—"), avail, info.get("description", ""))
+
+    console.print(table)
+
+
 #--- scan ---
 
 @cli.command()
@@ -211,35 +254,44 @@ def health(ctx):
 @click.option("--intensity", "-i",
               type=click.Choice(["light", "medium", "heavy"]), default="medium",
               show_default=True, help="Scan intensity level")
+@click.option("--mode", "-m",
+              type=click.Choice(["hybrid", "tools_only", "payloads_only"]), default="hybrid",
+              show_default=True, help="Execution mode (hybrid: real tools/APIs + engine)")
+@click.option("--tools", multiple=True, metavar="TOOL",
+              help="Specific real tool/API to run (repeatable, e.g. --tools nuclei --tools sslyze)")
+@click.option("--sqlmap-api-url", default=None, metavar="URL",
+              help="Optional sqlmapapi REST server URL")
 @click.option("--categories", "-c", multiple=True, metavar="CATEGORY",
               help="Test category to include (repeatable). Omit for all.")
 @click.option("--wait", "-w", is_flag=True,
               help="Block until pipeline completes and print results")
 @click.pass_context
-def scan(ctx, target, intensity, categories, wait):
+def scan(ctx, target, intensity, mode, tools, sqlmap_api_url, categories, wait):
     """
     Launch a full vulnerability assessment pipeline.
 
     \b
     Pipeline stages:
-      [1] Scanner   — 17-category OWASP vulnerability scan
+      [1] Scanner   — 22-category OWASP 2025 scan (real tools/APIs + probes)
       [2] Simulator — multi-step exploit confirmation
       [3] Validator — security defence verification
 
     \b
     Examples:
       saptara scan -t https://example.com
-      saptara scan -t https://example.com -i light --wait
+      saptara scan -t https://example.com -i light --mode tools_only --wait
       saptara scan -t https://example.com -c sql_injection -c xss --wait
 
     \b
-    Available categories:
-      sql_injection       xss                 path_traversal
-      command_injection   xxe_injection       authentication_bypass
-      api_enumeration     idor                ssl_tls_security
-      information_disclosure  security_headers  cors_misconfiguration
-      rate_limiting       csrf_protection     file_upload_security
-      ssrf                bot_detection
+    Available categories (22):
+      sql_injection         xss                     command_injection
+      xxe_injection         authentication_bypass   api_enumeration
+      idor                  broken_access_control   ssl_tls_security
+      information_disclosure security_headers       cors_misconfiguration
+      rate_limiting         csrf_protection         auth_flow_testing
+      file_upload_security  ssrf                    api_security
+      supply_chain          error_handling          path_traversal
+      bot_detection
     """
     _print_banner()
     url = ctx.obj["orchestrator_url"]
@@ -250,18 +302,26 @@ def scan(ctx, target, intensity, categories, wait):
 
     cats = list(categories) if categories else ALL_CATEGORIES
 
-    payload = {
-        "config": {
-            "target_url": target,
-            "test_categories": cats,
-            "intensity": intensity,
-            "verbose": ctx.obj["verbose"],
-        },
+    config_payload: Dict[str, Any] = {
+        "target_url": target,
+        "test_categories": cats,
+        "intensity": intensity,
+        "scan_mode": mode,
+        "verbose": ctx.obj["verbose"],
     }
+    if tools:
+        config_payload["enabled_tools"] = list(tools)
+    if sqlmap_api_url:
+        config_payload["sqlmap_api_url"] = sqlmap_api_url
+
+    payload = {"config": config_payload}
 
     console.print(Rule("[bold]Scan Configuration[/bold]"))
     console.print(f"  Target     : [bold cyan]{target}[/bold cyan]")
     console.print(f"  Intensity  : [yellow]{intensity}[/yellow]")
+    console.print(f"  Mode       : [magenta]{mode}[/magenta]")
+    if tools:
+        console.print(f"  Tools      : {', '.join(tools)}")
     console.print(f"  Categories : {len(cats)} selected")
     console.print(f"  Pipeline   : [cyan]Scanner[/cyan] → [yellow]Simulator[/yellow] → [green]Validator[/green]")
     console.print(f"  Started    : {_now_ist()}\n")

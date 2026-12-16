@@ -16,22 +16,24 @@ import sys
 import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from shared.models import ScanConfig, TestResult, TestStatus, VulnerabilityLevel, TestCategory
-from shared.utils import get_logger, SecurityHTTPClient
+from shared.models import ScanConfig, ScanMode, TestResult, TestStatus, VulnerabilityLevel, TestCategory
+from shared.utils import get_logger, SecurityHTTPClient, query_osv_api
 from .payloads import PayloadDatabase
+from .tool_integrations import RealToolSuite, extract_packages_from_manifest
 
 logger = get_logger(__name__)
 
 
 
 class ScannerEngine:
-    """Production vulnerability scanning engine"""
+    """Production vulnerability scanning engine (V2: Real Tools/APIs + Built-in Probes)"""
 
     def __init__(self):
         self.payload_db = PayloadDatabase()
+        self.real_tools = RealToolSuite()
 
     async def execute_scan(self, config: ScanConfig, scan_id: str) -> List[TestResult]:
-        logger.info(f"Starting scan {scan_id} for {config.target_url}")
+        logger.info(f"Starting scan {scan_id} for {config.target_url} (mode={config.scan_mode.value})")
 
         async def _run_category(category: TestCategory):
             if not config.is_category_enabled(category):
@@ -43,11 +45,29 @@ class ScannerEngine:
                 logger.error(f"Category {category} failed: {e}")
                 return []
 
+        if config.scan_mode == ScanMode.TOOLS_ONLY:
+            results = await self.real_tools.run_for_config(config, scan_id)
+            logger.info(f"Scan {scan_id} (tools_only) completed — {len(results)} results")
+            return results
+
+        if config.scan_mode == ScanMode.HYBRID:
+            tool_task = self.real_tools.run_for_config(config, scan_id)
+            builtin_tasks = [_run_category(c) for c in config.test_categories]
+            gathered = await asyncio.gather(tool_task, *builtin_tasks)
+            tool_results = gathered[0] or []
+            category_results = gathered[1:]
+            results = list(tool_results) + [r for batch in category_results for r in batch]
+            logger.info(
+                f"Scan {scan_id} (hybrid) completed — {len(tool_results)} real-tool + "
+                f"{len(results) - len(tool_results)} built-in results"
+            )
+            return results
+
         category_results = await asyncio.gather(
             *[_run_category(c) for c in config.test_categories]
         )
         results = [r for batch in category_results for r in batch]
-        logger.info(f"Scan {scan_id} completed — {len(results)} results")
+        logger.info(f"Scan {scan_id} (payloads_only) completed — {len(results)} results")
         return results
 
     async def _test_category(self, category: TestCategory, config: ScanConfig, scan_id: str) -> List[TestResult]:
@@ -2060,7 +2080,30 @@ class ScannerEngine:
                     resp = await client.make_async_request("GET", endpoint)
                     elapsed = time.time() - t0
                     code = getattr(resp, "status", 0)
-                    body = getattr(resp, "text_content", "").lower()
+                    raw_body = getattr(resp, "text_content", "")
+                    body = raw_body.lower()
+
+                    if code == 200 and ("package.json" in endpoint.lower() or "requirements" in endpoint.lower()):
+                        extracted_pkgs = extract_packages_from_manifest(endpoint, raw_body)
+                        if extracted_pkgs and (config.enabled_tools is None or "osv_api" in config.enabled_tools):
+                            osv_hits = await query_osv_api(extracted_pkgs, timeout=float(config.timeout))
+                            for hit in osv_hits:
+                                pkg = hit["package"]
+                                ids = [v["id"] for v in hit["vulns"] if v.get("id")]
+                                results.append(TestResult(
+                                    id=f"{scan_id}-supply-osv-{uuid.uuid4().hex[:10]}",
+                                    category="Supply Chain",
+                                    test_name=f"OSV.dev Advisory: {pkg['name']} {pkg['version']}",
+                                    status=TestStatus.VULNERABLE,
+                                    vulnerability_level=VulnerabilityLevel.HIGH,
+                                    target_url=urljoin(config.target_url, endpoint),
+                                    method="API",
+                                    service_name="scanner",
+                                    details=f"Exposed manifest dependency {pkg['name']}@{pkg['version']} has {len(ids)} OSV advisory(ies): {', '.join(ids[:5])}",
+                                    evidence={"tool": "osv_api", "package": pkg, "advisories": ids},
+                                    recommendations=f"Upgrade {pkg['name']} and block public access to {endpoint}.",
+                                    metadata={"tool": "osv_api"},
+                                ))
 
                     if code in (401, 403, 404):
                         status = TestStatus.PASSED

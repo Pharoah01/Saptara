@@ -2,8 +2,8 @@
 
 > Seven relics. Seven roles. One system.
 
-**Version:** 1.0.0
-**Last Updated:** May 2026
+**Version:** 2.0.0
+**Last Updated:** December 2026
 **Language:** Python 3.11+
 **License:** SAPTARA Academic and Research License
 
@@ -258,7 +258,7 @@ Public. Returns service identity.
 {
   "service": "Security Testing Orchestrator",
   "status": "healthy",
-  "version": "1.0.0"
+  "version": "2.0.0"
 }
 ```
 
@@ -274,7 +274,7 @@ Public. Checks health of all downstream services.
   "status": "healthy",
   "timestamp": "2026-05-06T20:21:13+05:30",
   "service": "orchestrator",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "services": {
     "scanner":   { "status": "healthy", "response_time": 0.012 },
     "validator": { "status": "healthy", "response_time": 0.009 },
@@ -312,7 +312,7 @@ Starts the full Scanner → Simulator → Validator pipeline.
     "custom_payloads": null,
     "excluded_endpoints": null,
     "requests_per_second": null,
-    "user_agent": "SecurityTestSuite/1.0 (Authorized Testing)"
+    "user_agent": "SAPTARA/2.0 (Authorized Testing)"
   }
 }
 ```
@@ -323,7 +323,7 @@ Starts the full Scanner → Simulator → Validator pipeline.
 |----------------------|-----------------------|----------|--------------------------------------------|------------------------------------------|
 | target_url           | string                | Yes      | —                                          | Must start with http:// or https://      |
 | target_name          | string                | No       | null                                       | Human-readable label                     |
-| test_categories      | array[TestCategory]   | No       | all 17 categories                          | Categories to run                        |
+| test_categories      | array[TestCategory]   | No       | all 22 categories                          | Categories to run                        |
 | intensity            | light / medium / heavy| No       | medium                                     | Controls payload count and timing        |
 | timeout              | integer (1–300)       | No       | 10                                         | Per-request timeout in seconds           |
 | delay                | float (0–10)          | No       | 0.5                                        | Delay between requests in seconds        |
@@ -338,7 +338,10 @@ Starts the full Scanner → Simulator → Validator pipeline.
 | custom_payloads      | object                | No       | null                                       | Override default payloads per category   |
 | excluded_endpoints   | array[string]         | No       | null                                       | Paths to skip                            |
 | requests_per_second  | float                 | No       | null                                       | Rate cap                                 |
-| user_agent           | string                | No       | SecurityTestSuite/1.0 (Authorized Testing) | User-Agent header                        |
+| scan_mode            | hybrid / tools_only / payloads_only | No | hybrid                      | Real tools/APIs vs built-in probes       |
+| enabled_tools        | array[string]         | No       | null (auto-select)                         | Specific tools/APIs to execute           |
+| sqlmap_api_url       | string                | No       | null                                       | Optional sqlmapapi REST server URL       |
+| user_agent           | string                | No       | SAPTARA/2.0 (Authorized Testing)           | User-Agent header                        |
 
 **Intensity behaviour**
 
@@ -460,7 +463,7 @@ Public.
 
 **Response 200**
 ```json
-{ "status": "healthy", "timestamp": "2026-05-06T20:21:13+05:30", "service": "scanner", "version": "1.0.0" }
+{ "status": "healthy", "timestamp": "2026-05-06T20:21:13+05:30", "service": "scanner", "version": "2.0.0" }
 ```
 
 ---
@@ -1102,7 +1105,7 @@ ScanConfig supports `auth_token`, `auth_headers`, and `custom_headers`, allowing
 | API-first design                     | ✅      | ⚠️   | ⚠️         | ❌    | ❌     | ❌         |
 | Authenticated target support         | ✅      | ✅   | ✅         | ⚠️    | ⚠️     | ✅         |
 | Open source                          | ✅      | ✅   | ❌         | ✅    | ✅     | ✅         |
-| OWASP Top 10 2021 coverage           | ✅      | ✅   | ✅         | ⚠️    | ⚠️     | ⚠️         |
+| OWASP Top 10 2025 coverage           | ✅      | ✅   | ✅         | ⚠️    | ⚠️     | ⚠️         |
 | JWT algorithm confusion attack       | ✅      | ❌   | ✅ (manual)| ❌    | ❌     | ❌         |
 | Race condition testing               | ✅      | ❌   | ✅ (manual)| ❌    | ❌     | ❌         |
 
@@ -1164,7 +1167,7 @@ An architectural style where an application is built as a collection of small, i
 Removing `\x00` (null byte) characters from strings before inserting into PostgreSQL. Null bytes in text fields cause PostgreSQL to reject the insert. SAPTARA's `sanitize()` function strips them from all payload, details, and recommendations fields.
 
 **OWASP Top 10**
-A standard awareness document published by the Open Web Application Security Project listing the ten most critical web application security risks. SAPTARA maps all 17 test categories to the 2021 edition of this list.
+A standard awareness document published by the Open Web Application Security Project listing the ten most critical web application security risks. SAPTARA V2 maps all 22 test categories to the 2025 edition of this list.
 
 **Payload**
 In security testing, a specially crafted input string designed to trigger a vulnerability. For example, `' OR '1'='1` is a SQL injection payload. SAPTARA maintains a payload database in `payloads.py`.

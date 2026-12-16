@@ -22,7 +22,7 @@ import sys
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig
-from shared.utils import get_logger
+from shared.utils import get_logger, discover_tools
 from shared.auth import verify_api_key
 from sqlalchemy import select, update
 from shared.db import init_db, AsyncSessionLocal, ScanJobRow
@@ -33,7 +33,7 @@ logger = get_logger(__name__)
 app = FastAPI(
     title="Security Testing Orchestrator",
     description="Coordinates all security testing microservices",
-    version="1.0.0",
+    version="2.0.0",
 )
 
 SERVICES = {
@@ -104,7 +104,7 @@ class OrchestrationResponse(BaseModel):
 
 @app.get("/")
 async def root():
-    return {"service": "Security Testing Orchestrator", "status": "healthy", "version": "1.0.0"}
+    return {"service": "Security Testing Orchestrator", "status": "healthy", "version": "2.0.0"}
 
 
 @app.get("/health")
@@ -126,9 +126,27 @@ async def health_check():
         "status": overall,
         "timestamp": now_ist().isoformat(),
         "service": "orchestrator",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "services": service_health,
     }
+
+
+@app.get("/tools", dependencies=[Depends(verify_api_key)])
+async def list_available_tools():
+    """Return real security tools and APIs reported by the Scanner service."""
+    api_key = os.getenv("API_KEYS", "saptara-dev-key-change-me").split(",")[0].strip()
+    try:
+        async with httpx.AsyncClient() as client:
+            r = await client.get(
+                f"{SERVICES['scanner']}/tools",
+                headers={"X-API-Key": api_key},
+                timeout=5.0,
+            )
+            if r.status_code == 200:
+                return r.json()
+    except Exception:
+        pass
+    return {"tools": discover_tools()}
 
 
 #--- Protected ---
@@ -415,6 +433,17 @@ def _extract_vulnerabilities(scanner_result: dict) -> list:
         return []
 
 
+def _normalize_category(raw: str) -> str:
+    """Normalize human-readable or enum TestResult category labels to snake_case keys."""
+    norm = raw.strip().lower().replace("/", "_").replace("-", "_").replace(" ", "_")
+    aliases = {
+        "authentication_flow": "auth_flow_testing",
+        "cross_site_scripting": "xss",
+        "ssl_tls_security": "ssl_tls_security",
+    }
+    return aliases.get(norm, norm)
+
+
 def _findings_to_scenarios(findings: list) -> list:
     """
     Map scanner vulnerability categories to simulator attack scenarios.
@@ -422,7 +451,7 @@ def _findings_to_scenarios(findings: list) -> list:
     """
     scenarios = ["basic_attacks"]
 
-    categories = {f.get("category", "") for f in findings}
+    categories = {_normalize_category(f.get("category", "")) for f in findings}
 
     advanced_triggers = {
         "sql_injection", "authentication_bypass", "command_injection",

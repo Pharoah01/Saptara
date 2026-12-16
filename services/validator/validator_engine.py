@@ -10,8 +10,8 @@ import sys
 import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from shared.models import ScanConfig, TestResult, TestStatus, VulnerabilityLevel
-from shared.utils import get_logger, SecurityHTTPClient
+from shared.models import ScanConfig, ScanMode, TestResult, TestStatus, VulnerabilityLevel
+from shared.utils import get_logger, SecurityHTTPClient, is_tool_available, run_tool_command
 
 logger = get_logger(__name__)
 
@@ -45,9 +45,24 @@ class ValidatorEngine:
         return results
     
     async def _validate_bot_protection(self, config: ScanConfig, validation_id: str) -> List[TestResult]:
-        """Validate bot protection middleware"""
+        """Validate bot protection middleware (wafw00f real WAF check + UA checks)"""
         results = []
-        
+
+        if config.scan_mode != ScanMode.PAYLOADS_ONLY and is_tool_available("wafw00f"):
+            try:
+                from services.scanner.tool_integrations import parse_wafw00f_json
+                waf_res = await run_tool_command(
+                    "wafw00f",
+                    ["wafw00f", config.target_url, "-f", "json", "-o", "-"],
+                    timeout=max(20.0, float(config.timeout * 3)),
+                )
+                if waf_res.stdout:
+                    results.extend(
+                        parse_wafw00f_json(waf_res.stdout, config.target_url, validation_id, service_name="validator")
+                    )
+            except Exception as e:
+                logger.debug(f"wafw00f validator check failed: {e}")
+
         malicious_agents = [
             "sqlmap/1.0", "nikto/2.1.6", "Nmap Scripting Engine",
             "w3af.org", "OWASP ZAP", "Burp Suite"

@@ -1,15 +1,16 @@
-# SAPTARA
+# SAPTARA v2.0.0
 
 **Automated Web Application Vulnerability Assessment Framework**
 
 > Seven relics. Seven roles. One system.
 
+[![Version](https://img.shields.io/badge/Version-2.0.0-purple)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-green?logo=fastapi)](https://fastapi.tiangolo.com)
+[![Next.js](https://img.shields.io/badge/Dashboard-Next.js%2014-black?logo=next.js)](./dashboard)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docker.com)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-336791?logo=postgresql&logoColor=white)](https://postgresql.org)
 [![License](https://img.shields.io/badge/License-SAPTARA%20Academic-orange)](./LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-14%20passing-brightgreen)](#testing)
 
 ---
 
@@ -38,7 +39,7 @@ SAPTARA is a production-ready, microservices-based web application security test
 ```
 ┌─────────────────────────────────────────────────────────┐
 │                     CLIENT LAYER                        │
-│         CLI (saptara)  ·  REST  ·  CI/CD Pipeline      │
+│    CLI (saptara) · Dashboard (:3001) · REST · CI/CD     │
 └──────────────────────┬──────────────────────────────────┘
                        │  POST /orchestrate
 ┌──────────────────────▼──────────────────────────────────┐
@@ -121,7 +122,14 @@ The Simulator receives the Scanner's confirmed vulnerability categories and sele
 - Session cookie security, Input validation
 - Security headers, Robots.txt, Security middleware
 
-**Infrastructure**
+**Real Security Tools & External APIs (V2)**
+- **Nuclei**, **SQLMap / sqlmapapi**, **SSLyze**, **WafW00f**, **WhatWeb**, **Nikto**, **FFUF**, **Nmap** (auto-detected when installed)
+- **OSV.dev API** live CVE/GHSA advisory lookup for discovered dependencies & fingerprinted packages
+- **crt.sh API** Certificate Transparency verification & **dnspython** DMARC/CAA DNS checks
+- Configurable execution modes: `hybrid` (default), `tools_only`, or `payloads_only`
+
+**Infrastructure & Web UI**
+- **Next.js 14 Web Dashboard (`:3001`)** for launching scans, live pipeline tracking, and exploring findings
 - All results persisted to PostgreSQL with IST timestamps
 - Prometheus metrics on all services
 - Grafana dashboards + Loki log aggregation
@@ -205,7 +213,8 @@ Options:
 
 Commands:
   health      Check health of all services
-  scan        Launch full pipeline scan
+  tools       List available real security tools and external APIs
+  scan        Launch full pipeline scan (--mode hybrid|tools_only|payloads_only)
   status      Show scan status (--watch for live polling)
   results     Fetch and display results
   cancel      Cancel a running scan
@@ -232,15 +241,17 @@ saptara results <id> --format json
 saptara results <id> --save /tmp/report.json
 ```
 
-### Available categories
+### Available categories (22 — OWASP Top 10 2025)
 
 ```
-sql_injection       xss                 path_traversal
-command_injection   xxe_injection       authentication_bypass
-api_enumeration     idor                ssl_tls_security
-information_disclosure  security_headers  cors_misconfiguration
-rate_limiting       csrf_protection     file_upload_security
-ssrf                bot_detection
+sql_injection         xss                     command_injection
+xxe_injection         authentication_bypass   api_enumeration
+idor                  broken_access_control   ssl_tls_security
+information_disclosure security_headers       cors_misconfiguration
+rate_limiting         csrf_protection         auth_flow_testing
+file_upload_security  ssrf                    api_security
+supply_chain          error_handling          path_traversal
+bot_detection
 ```
 
 ---
@@ -284,6 +295,7 @@ All 14 tests should pass. No running services or database required.
 
 | Service | URL | Credentials |
 |---|---|---|
+| Dashboard (Web UI) | http://localhost:3001 | — (proxied API key) |
 | Grafana | http://localhost:3000 | admin / saptara_vision |
 | Prometheus | http://localhost:9090 | — |
 | API Docs (Orchestrator) | http://localhost:8000/docs | — |
@@ -316,25 +328,30 @@ ORDER BY vulnerability_level;
 
 ```
 saptara/
-├── cli.py                          # Command-line interface
-├── docker-compose.yml              # All seven services
+├── cli.py                          # Command-line interface (v2.0.0)
+├── docker-compose.yml              # Full stack (services, dashboard, DB, monitoring)
 ├── Dockerfile.base                 # Shared base image
 ├── requirements.txt
+├── CHANGELOG.md
 ├── .env.example
+│
+├── dashboard/                      # Next.js 14 Web Dashboard (:3001)
 │
 ├── services/
 │   ├── orchestrator/               # Pipeline coordinator :8000
 │   ├── scanner/                    # Vulnerability scanner :8001
-│   │   ├── scanner_engine.py       # 23 test methods, 17 categories
+│   │   ├── scanner_engine.py       # 22 OWASP 2025 categories + real tool runner
+│   │   ├── tool_integrations.py    # Nuclei, SQLMap, SSLyze, WafW00f, OSV.dev, etc.
 │   │   └── payloads.py             # Payload database
 │   ├── validator/                  # Defence validator :8002
 │   └── simulator/                  # Attack simulator :8003
 │       └── simulator_engine.py     # Multi-step attack scenarios
 │
 ├── shared/
-│   ├── models/                     # ScanConfig, TestResult, enums
+│   ├── models/                     # ScanConfig, ScanMode, TestResult, enums
 │   ├── utils/
 │   │   ├── http_client.py          # SecurityHTTPClient (6 injection modes)
+│   │   ├── tool_runner.py          # Safe subprocess & threat-intel API runner
 │   │   ├── logger.py
 │   │   └── timezone.py             # IST timestamps
 │   ├── auth.py                     # API key validation

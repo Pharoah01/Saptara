@@ -1,0 +1,217 @@
+"""
+Unit tests for SAPTARA V2 release:
+- Version consistency (2.0.0) across services, CLI, and dashboard
+- 22 OWASP 2025 categories alignment in CLI & ScanConfig
+- Orchestrator scenario routing normalization
+- Real security tool output parsers & ScanMode execution paths
+"""
+
+import asyncio
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from shared.models import ScanConfig, ScanMode, TestCategory, TestResult, TestStatus, VulnerabilityLevel
+from shared.utils.tool_runner import discover_tools, is_tool_available
+from services.scanner.scanner_engine import ScannerEngine
+from services.scanner.tool_integrations import (
+    extract_packages_from_manifest,
+    parse_ffuf_json,
+    parse_nikto_json,
+    parse_nmap_xml,
+    parse_nuclei_jsonl,
+    parse_sqlmap_output,
+    parse_sslyze_json,
+    parse_wafw00f_json,
+    parse_whatweb_json,
+)
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _ensure_shared_db_importable():
+    """Allow importing FastAPI service modules in unit tests even when asyncpg is absent."""
+    if "shared.db" in sys.modules:
+        return
+    if importlib.util.find_spec("asyncpg") is not None:
+        return
+    stub = types.ModuleType("shared.db")
+    stub.init_db = AsyncMock()
+    stub.AsyncSessionLocal = MagicMock()
+    stub.ScanResultRow = MagicMock()
+    stub.ScanJobRow = MagicMock()
+    stub.sanitize = lambda v: v
+    sys.modules["shared.db"] = stub
+
+
+class TestV2VersionAndAlignment:
+    def test_service_versions_are_2_0_0(self):
+        _ensure_shared_db_importable()
+        from services.orchestrator.main import app as orch_app
+        from services.scanner.main import app as scan_app
+        from services.simulator.main import app as sim_app
+        from services.validator.main import app as val_app
+
+        assert orch_app.version == "2.0.0"
+        assert scan_app.version == "2.0.0"
+        assert sim_app.version == "2.0.0"
+        assert val_app.version == "2.0.0"
+
+    def test_dashboard_package_version_is_2_0_0(self):
+        pkg = json.loads((ROOT / "dashboard" / "package.json").read_text(encoding="utf-8"))
+        assert pkg["version"] == "2.0.0"
+
+    def test_cli_covers_all_22_categories(self):
+        import cli
+
+        expected = {c.value for c in TestCategory}
+        assert len(expected) == 22
+        assert set(cli.ALL_CATEGORIES) == expected
+        assert "v2.0.0" in cli.BANNER
+
+    def test_scan_config_v2_defaults(self):
+        cfg = ScanConfig(target_url="https://example.com")
+        assert cfg.scan_mode == ScanMode.HYBRID
+        assert cfg.enabled_tools is None
+        assert cfg.user_agent.startswith("SAPTARA/2.0")
+
+    def test_orchestrator_findings_to_scenarios_normalizes_labels(self):
+        _ensure_shared_db_importable()
+        from services.orchestrator.main import _findings_to_scenarios
+
+        scenarios = _findings_to_scenarios([
+            {"category": "SQL Injection"},
+            {"category": "API Security"},
+        ])
+        assert scenarios == ["basic_attacks", "advanced_attacks", "penetration_testing"]
+
+        adv_only = _findings_to_scenarios([{"category": "Authentication Flow"}])
+        assert adv_only == ["basic_attacks", "advanced_attacks"]
+
+
+class TestRealToolParsers:
+    def test_discover_tools_lists_cli_and_apis(self):
+        tools = discover_tools(sqlmap_api_url="http://localhost:8775")
+        assert "nuclei" in tools
+        assert "osv_api" in tools
+        assert tools["osv_api"]["available"] is True
+        assert tools["sqlmap_api"]["available"] is True
+        assert is_tool_available("osv_api") is True
+
+    def test_parse_nuclei_jsonl(self):
+        sample = "\n".join([
+            json.dumps({
+                "template-id": "cve-2023-1234",
+                "matched-at": "https://example.com/api",
+                "type": "http",
+                "matcher-name": "status",
+                "info": {
+                    "name": "Example SQLi CVE",
+                    "severity": "high",
+                    "tags": ["sqli", "cve"],
+                    "description": "SQL injection detected",
+                },
+            }),
+            json.dumps({
+                "template-id": "tech-detect",
+                "matched-at": "https://example.com",
+                "info": {"name": "Tech Stack", "severity": "info", "tags": ["tech"]},
+            }),
+        ])
+        results = parse_nuclei_jsonl(sample, "https://example.com", "s1")
+        assert len(results) == 2
+        assert results[0].status == TestStatus.VULNERABLE
+        assert results[0].vulnerability_level == VulnerabilityLevel.HIGH
+        assert results[0].category == "SQL Injection"
+        assert results[1].status == TestStatus.PASSED
+        assert results[1].vulnerability_level is None
+
+    def test_parse_wafw00f_json(self):
+        sample = json.dumps([
+            {"url": "https://example.com", "detected": True, "firewall": "Cloudflare", "manufacturer": "Cloudflare Inc."}
+        ])
+        results = parse_wafw00f_json(sample, "https://example.com", "s2")
+        assert len(results) == 1
+        assert results[0].status == TestStatus.PASSED
+        assert "Cloudflare" in results[0].details
+
+    def test_parse_sslyze_json(self):
+        sample = json.dumps({
+            "server_scan_results": [{
+                "scan_result": {
+                    "tls_1_0_cipher_suites": {
+                        "status": "COMPLETED",
+                        "result": {"accepted_cipher_suites": [{"cipher_suite": {"name": "TLS_RSA_WITH_AES_128_CBC_SHA"}}]},
+                    },
+                    "tls_1_1_cipher_suites": {"status": "COMPLETED", "result": {"accepted_cipher_suites": []}},
+                    "heartbleed": {"result": {"is_vulnerable_to_heartbleed": False}},
+                    "robot": {"result": {"robot_result": "NOT_VULNERABLE_NO_ORACLE"}},
+                }
+            }]
+        })
+        results = parse_sslyze_json(sample, "https://example.com", "s3")
+        by_name = {r.test_name: r for r in results}
+        assert by_name["SSLyze: Deprecated TLS 1.0 Supported"].status == TestStatus.VULNERABLE
+        assert by_name["SSLyze: TLS 1.1 Disabled"].status == TestStatus.PASSED
+        assert by_name["SSLyze: Heartbleed (CVE-2014-0160)"].status == TestStatus.PASSED
+        assert by_name["SSLyze: ROBOT RSA Oracle Attack"].status == TestStatus.PASSED
+
+    def test_parse_whatweb_and_manifest_extraction(self):
+        ww = json.dumps([{"plugins": {"jQuery": {"version": ["1.12.4"]}, "Nginx": {"version": ["1.24.0"]}}}])
+        res, pkgs = parse_whatweb_json(ww, "https://example.com", "s4")
+        assert len(res) == 1
+        assert {"name": "jquery", "version": "1.12.4", "ecosystem": "npm"} in pkgs
+
+        pkg_json = json.dumps({"dependencies": {"lodash": "^4.17.15", "express": "~4.18.2"}})
+        extracted = extract_packages_from_manifest("/package.json", pkg_json)
+        assert {"name": "lodash", "version": "4.17.15", "ecosystem": "npm"} in extracted
+
+        reqs = "Django==3.2.1\n# comment\nrequests==2.31.0\n"
+        py_pkgs = extract_packages_from_manifest("/requirements.txt", reqs)
+        assert {"name": "Django", "version": "3.2.1", "ecosystem": "PyPI"} in py_pkgs
+
+    def test_parse_nikto_ffuf_nmap_sqlmap(self):
+        nikto_raw = json.dumps([{"vulnerabilities": [{"id": "999", "msg": "X-Frame-Options header missing", "url": "/"}]}])
+        assert parse_nikto_json(nikto_raw, "https://example.com", "s5")[0].category == "Security Headers"
+
+        ffuf_raw = json.dumps({"results": [{"status": 200, "url": "https://example.com/.env", "length": 120, "input": {"FUZZ": ".env"}}]})
+        ffuf_res = parse_ffuf_json(ffuf_raw, "https://example.com", "s5")
+        assert ffuf_res[0].status == TestStatus.VULNERABLE
+
+        nmap_xml = "<nmaprun><host><ports><port protocol='tcp' portid='443'><state state='open'/><service name='https' product='nginx'/></port></ports></host></nmaprun>"
+        assert len(parse_nmap_xml(nmap_xml, "https://example.com", "s5")) == 1
+
+        sqlmap_out = "Parameter: id (GET)\n    Type: boolean-based blind\n    Title: AND boolean-based blind\n---"
+        sql_res = parse_sqlmap_output(sqlmap_out, "https://example.com?id=1", "s5")
+        assert len(sql_res) == 1
+        assert sql_res[0].vulnerability_level == VulnerabilityLevel.CRITICAL
+
+
+class TestScannerToolsOnlyMode:
+    def test_tools_only_skips_builtin_payloads(self):
+        engine = ScannerEngine()
+        fake_result = TestResult(
+            id="t1",
+            category="SQL Injection",
+            test_name="Nuclei: SQLi",
+            status=TestStatus.VULNERABLE,
+            vulnerability_level=VulnerabilityLevel.HIGH,
+            target_url="https://example.com",
+            service_name="scanner",
+        )
+        cfg = ScanConfig(
+            target_url="https://example.com",
+            test_categories=[TestCategory.SQL_INJECTION],
+            scan_mode=ScanMode.TOOLS_ONLY,
+        )
+        with patch.object(engine.real_tools, "run_for_config", AsyncMock(return_value=[fake_result])) as mock_tools, \
+             patch.object(engine, "_test_category", AsyncMock()) as mock_builtin:
+            results = asyncio.run(engine.execute_scan(cfg, "scan-tools-only"))
+
+        mock_tools.assert_awaited_once()
+        mock_builtin.assert_not_called()
+        assert results == [fake_result]

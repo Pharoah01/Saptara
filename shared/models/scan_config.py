@@ -51,6 +51,13 @@ class IntensityLevel(str, Enum):
     HEAVY = "heavy"
 
 
+class ScanMode(str, Enum):
+    """Execution mode for vulnerability scanning"""
+    HYBRID = "hybrid"          # Run real security tools/APIs + built-in engine
+    TOOLS_ONLY = "tools_only"  # Prefer real security tools and external APIs only
+    PAYLOADS_ONLY = "payloads_only"  # Built-in HTTP payload probing only
+
+
 class ScanConfig(BaseModel):
     """Scan configuration model"""
     
@@ -90,11 +97,25 @@ class ScanConfig(BaseModel):
     
     # Rate limiting
     requests_per_second: Optional[float] = Field(None, description="Rate limit for requests per second")
-    
+
+    # V2 Real Tools & External API Configuration
+    scan_mode: ScanMode = Field(
+        default=ScanMode.HYBRID,
+        description="Scan mode: hybrid (tools + engine), tools_only (real tools/APIs), or payloads_only"
+    )
+    enabled_tools: Optional[List[str]] = Field(
+        None,
+        description="Specific external tools/APIs to run (None = auto-select available tools)"
+    )
+    sqlmap_api_url: Optional[str] = Field(
+        None,
+        description="Optional sqlmapapi REST server URL (e.g. http://localhost:8775)"
+    )
+
     # Metadata
     scan_id: Optional[str] = Field(None, description="Unique scan identifier")
     user_agent: str = Field(
-        default="SecurityTestSuite/1.0 (Authorized Testing)",
+        default="SAPTARA/2.0 (Authorized Testing)",
         description="User agent string"
     )
     

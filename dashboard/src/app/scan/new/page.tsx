@@ -3,12 +3,13 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { startScan } from '@/lib/api';
-import { ALL_CATEGORIES, CATEGORY_LABELS, Intensity } from '@/lib/types';
+import { ALL_CATEGORIES, CATEGORY_LABELS, Intensity, ScanMode } from '@/lib/types';
 
 export default function NewScanPage() {
   const router = useRouter();
   const [target, setTarget] = useState('');
   const [intensity, setIntensity] = useState<Intensity>('medium');
+  const [scanMode, setScanMode] = useState<ScanMode>('hybrid');
   const [categories, setCategories] = useState<string[]>([...ALL_CATEGORIES]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -34,6 +35,7 @@ export default function NewScanPage() {
         target_url: targetUrl,
         test_categories: categories,
         intensity,
+        scan_mode: scanMode,
       });
       router.push(`/scan/${result.orchestration_id}`);
     } catch (err: any) {
@@ -77,6 +79,31 @@ export default function NewScanPage() {
                 }`}
               >
                 {level}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Scan Mode */}
+        <div>
+          <label className="text-xs text-[var(--color-text-secondary)] block mb-1.5">Engine Mode</label>
+          <div className="flex gap-2 flex-wrap">
+            {([
+              { id: 'hybrid', label: 'Hybrid (Tools + Engine)' },
+              { id: 'tools_only', label: 'Real Tools & APIs Only' },
+              { id: 'payloads_only', label: 'Built-in Probes Only' },
+            ] as { id: ScanMode; label: string }[]).map(mode => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setScanMode(mode.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  scanMode === mode.id
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 text-[var(--color-accent)]'
+                    : 'border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-text-muted)]'
+                }`}
+              >
+                {mode.label}
               </button>
             ))}
           </div>

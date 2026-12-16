@@ -29,7 +29,7 @@ logger = get_logger(__name__)
 app = FastAPI(
     title="Security Feature Validator",
     description="Validates implemented security features and configurations",
-    version="1.0.0",
+    version="2.0.0",
 )
 
 validator_engine = ValidatorEngine()
@@ -87,13 +87,13 @@ class ValidationResponse(BaseModel):
 
 @app.get("/")
 async def root():
-    return {"service": "Security Feature Validator", "status": "healthy", "version": "1.0.0"}
+    return {"service": "Security Feature Validator", "status": "healthy", "version": "2.0.0"}
 
 
 @app.get("/health")
 async def health_check():
     return {"status": "healthy", "timestamp": now_ist().isoformat(),
-            "service": "validator", "version": "1.0.0"}
+            "service": "validator", "version": "2.0.0"}
 
 
 @app.post("/validate", response_model=ValidationResponse, dependencies=[Depends(verify_api_key)])

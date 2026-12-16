@@ -56,7 +56,7 @@ export function Sidebar() {
 
       {/* Footer */}
       <div className="h-12 flex items-center justify-center border-t border-[var(--color-border)] text-[10px] text-[var(--color-text-muted)] shrink-0">
-        v1.0.0 · Seven relics. One system.
+        v2.0.0 · Seven relics. One system.
       </div>
     </aside>
   );

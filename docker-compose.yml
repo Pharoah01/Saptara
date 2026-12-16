@@ -55,11 +55,12 @@ services:
       - 1.1.1.1
     environment:
       - TZ=Asia/Kolkata
-      - SERVICE_NAME=simulator
+      - SERVICE_NAME=scanner
       - RELIC_ROLE=seeker
       - LOG_LEVEL=INFO
       - DATABASE_URL=postgresql+asyncpg://saptara_keeper:seven_relics_unite@database:5432/saptara_knowledge
       - API_KEYS=${API_KEYS:-saptara-dev-key-change-me}
+      - SQLMAP_API_URL=${SQLMAP_API_URL:-}
     depends_on:
       database:
         condition: service_healthy

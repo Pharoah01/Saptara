@@ -18,7 +18,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.models import ScanConfig, TestResult, TestStatus
-from shared.utils import get_logger
+from shared.utils import get_logger, discover_tools
 from shared.auth import verify_api_key
 from shared.db import init_db, AsyncSessionLocal, ScanResultRow, ScanJobRow, sanitize
 from shared import metrics as m
@@ -29,7 +29,7 @@ logger = get_logger(__name__)
 app = FastAPI(
     title="Universal Security Scanner",
     description="Comprehensive vulnerability scanning microservice",
-    version="1.0.0",
+    version="2.0.0",
 )
 
 scanner_engine = ScannerEngine()
@@ -93,7 +93,7 @@ class ScanResponse(BaseModel):
 
 @app.get("/")
 async def root():
-    return {"service": "Universal Security Scanner", "status": "healthy", "version": "1.0.0"}
+    return {"service": "Universal Security Scanner", "status": "healthy", "version": "2.0.0"}
 
 
 @app.get("/health")
@@ -102,8 +102,14 @@ async def health_check():
         "status": "healthy",
         "timestamp": now_ist().isoformat(),
         "service": "scanner",
-        "version": "1.0.0",
+        "version": "2.0.0",
     }
+
+
+@app.get("/tools", dependencies=[Depends(verify_api_key)])
+async def list_tools():
+    """Return real security tools and external API integrations available on this scanner."""
+    return {"tools": discover_tools()}
 
 
 #--- Protected endpoints ---

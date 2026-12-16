@@ -29,7 +29,7 @@ logger = get_logger(__name__)
 app = FastAPI(
     title="Security Attack Simulator",
     description="Simulates real-world security attacks and penetration testing",
-    version="1.0.0",
+    version="2.0.0",
 )
 
 simulator_engine = SimulatorEngine()
@@ -88,13 +88,13 @@ class SimulationResponse(BaseModel):
 
 @app.get("/")
 async def root():
-    return {"service": "Security Attack Simulator", "status": "healthy", "version": "1.0.0"}
+    return {"service": "Security Attack Simulator", "status": "healthy", "version": "2.0.0"}
 
 
 @app.get("/health")
 async def health_check():
     return {"status": "healthy", "timestamp": now_ist().isoformat(),
-            "service": "simulator", "version": "1.0.0"}
+            "service": "simulator", "version": "2.0.0"}
 
 
 @app.post("/simulate", response_model=SimulationResponse, dependencies=[Depends(verify_api_key)])
