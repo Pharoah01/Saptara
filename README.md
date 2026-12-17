@@ -276,17 +276,18 @@ All configuration is through environment variables. Copy `.env.example` to `.env
 ## Testing
 
 ```bash
-# Activate the virtual environment first
+# Create and activate a virtual environment
+python3 -m venv env
 source env/bin/activate
 
-# Install the CLI
-pip install -e .
+# Install project and test dependencies
+pip install -r requirements.txt
 
 # Run all tests
 python -m pytest tests/ -v
 ```
 
-All 14 tests should pass. No running services or database required.
+The suite covers the scanner, simulator, validator, extended engine behavior, and V2 tools and release checks.
 
 ---
 
@@ -363,8 +364,10 @@ saptara/
 │   └── grafana_dashboard.json
 │
 ├── tests/
+│   ├── test_engines_extended.py
 │   ├── test_scanner_engine.py
 │   ├── test_simulator_engine.py
+│   ├── test_v2_tools_and_release.py
 │   └── test_validator_engine.py
 │
 └── results/                        # Auto-saved scan JSON files
