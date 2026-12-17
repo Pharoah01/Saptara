@@ -1,5 +1,7 @@
 # SAPTARA — Complete Project Documentation
 
+> Start with the [project README](./README.md) for a quick start and a guide to this reference.
+
 > Seven relics. Seven roles. One system.
 
 **Version:** 2.0.0
@@ -9,20 +11,28 @@
 
 ---
 
-## Table of Contents
+## Contents
 
-1. [Project Overview](#1-project-overview)
-2. [Architecture](#2-architecture)
-3. [Pipeline](#3-pipeline)
-4. [Services](#4-services)
-5. [API Reference](#5-api-reference)
-6. [Monitoring Stack](#6-monitoring-stack)
-7. [CLI Reference](#7-cli-reference)
-8. [Configuration](#8-configuration)
-9. [Database Schema](#9-database-schema)
-10. [Novelty — Comparison with Existing Tools](#10-novelty--comparison-with-existing-tools)
-11. [Technical Glossary](#11-technical-glossary)
-12. [Abbreviations](#12-abbreviations)
+### Concepts
+
+- [Project overview](#1-project-overview)
+- [Architecture](#2-architecture)
+- [Pipeline](#3-pipeline)
+- [Services](#4-services)
+
+### Operating SAPTARA
+
+- [API reference](#5-api-reference)
+- [Monitoring stack](#6-monitoring-stack)
+- [CLI reference](#7-cli-reference)
+- [Configuration](#8-configuration)
+- [Database schema](#9-database-schema)
+
+### Background
+
+- [Comparison with existing tools](#10-novelty--comparison-with-existing-tools)
+- [Technical glossary](#11-technical-glossary)
+- [Abbreviations](#12-abbreviations)
 
 ---
 
